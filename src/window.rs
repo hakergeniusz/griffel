@@ -31,6 +31,10 @@ pub struct TabState {
     pub monitor: RefCell<Option<gio::FileMonitor>>,
     pub snapshot_timer: RefCell<Option<glib::SourceId>>,
     pub snapshot_file: RefCell<Option<std::path::PathBuf>>,
+    /// `edit_count` at the last successful snapshot write. The periodic
+    /// timer skips the write entirely when no edit happened in between, so
+    /// an idle dirty document costs no SSD writes.
+    pub last_snapshot_edit: Cell<u64>,
     /// Debounce timer for the autosave preference.
     pub autosave_timer: RefCell<Option<glib::SourceId>>,
 }
@@ -46,6 +50,7 @@ impl TabState {
             monitor: RefCell::new(None),
             snapshot_timer: RefCell::new(None),
             snapshot_file: RefCell::new(None),
+            last_snapshot_edit: Cell::new(0),
             autosave_timer: RefCell::new(None),
         }
     }
@@ -515,7 +520,8 @@ impl AppWindow {
             let find_btn = win.find_button.clone();
             find_btn.connect_toggled(move |t| {
                 if t.is_active() {
-                    win2.search.open(false, &win2.editor().buffer);
+                    let editor = win2.editor();
+                    win2.search.open(false, &editor.view, &editor.buffer);
                 } else {
                     win2.search.close();
                 }
@@ -578,11 +584,25 @@ impl AppWindow {
                 }
             }
             // Persist window geometry (`05-file-formats-and-persistence.md`).
+            // GSettings writes go through dbus; only write when a value
+            // actually changed so an idle window costs no round-trips.
             if win.root.width() > 0 {
-                settings().set_integer("window-width", win.root.width());
-                settings().set_integer("window-height", win.root.height());
-                settings().set_boolean("window-maximized", win.root.is_maximized());
-                settings().set_boolean("window-fullscreen", win.root.is_fullscreen());
+                let w = win.root.width();
+                let h = win.root.height();
+                let maxed = win.root.is_maximized();
+                let full = win.root.is_fullscreen();
+                if settings().integer("window-width") != w {
+                    settings().set_integer("window-width", w);
+                }
+                if settings().integer("window-height") != h {
+                    settings().set_integer("window-height", h);
+                }
+                if settings().boolean("window-maximized") != maxed {
+                    settings().set_boolean("window-maximized", maxed);
+                }
+                if settings().boolean("window-fullscreen") != full {
+                    settings().set_boolean("window-fullscreen", full);
+                }
             }
             glib::ControlFlow::Continue
         });
@@ -733,8 +753,14 @@ impl AppWindow {
             }
         });
         bind!("preview-close", AppWindow::preview_off);
-        bind!("find", |w: &AppWindow| w.search.open(false, &w.editor().buffer));
-        bind!("find-replace", |w: &AppWindow| w.search.open(true, &w.editor().buffer));
+        bind!("find", |w: &AppWindow| {
+            let editor = w.editor();
+            w.search.open(false, &editor.view, &editor.buffer)
+        });
+        bind!("find-replace", |w: &AppWindow| {
+            let editor = w.editor();
+            w.search.open(true, &editor.view, &editor.buffer)
+        });
 
         // Default statistic selection (persisted, F2).
         let statistic = gio::SimpleAction::new_stateful(
@@ -759,7 +785,7 @@ impl AppWindow {
         actions.add_action(&statistic);
         {
             let menu = gio::Menu::new();
-            for st in [crate::markdown::stats::Statistic::Characters, crate::markdown::stats::Statistic::Words, crate::markdown::stats::Statistic::Sentences, crate::markdown::stats::Statistic::Paragraphs, crate::markdown::stats::Statistic::ReadTime] {
+            for st in [crate::markdown::stats::Statistic::Characters, crate::markdown::stats::Statistic::Words, crate::markdown::stats::Statistic::Tokens, crate::markdown::stats::Statistic::Sentences, crate::markdown::stats::Statistic::Paragraphs, crate::markdown::stats::Statistic::ReadTime] {
                 menu.append(
                     Some(&st.display_name()),
                     Some(&format!("win.statistic::{}", st.as_name())),
@@ -976,6 +1002,17 @@ impl AppWindow {
             });
         }
 
+        // The windowed preview mapping again (un-minimized) runs a preview
+        // update that was deferred while it was invisible.
+        {
+            let win = self.clone();
+            self.preview.root.connect_map(move |_| {
+                if win.preview.take_pending() {
+                    win.schedule_preview();
+                }
+            });
+        }
+
         // Warning page choice wiring.
         {
             let win = self.clone();
@@ -1072,7 +1109,7 @@ impl AppWindow {
         self.update_stats_now();
         let tab = self.active_tab();
         // The search bar's matches always target the visible document.
-        self.search.retarget(&tab.editor.buffer);
+        self.search.retarget(&tab.editor.view, &tab.editor.buffer);
         if self.state.preview_active.get() {
             if self.active_code_file() {
                 // Markdown preview does not follow onto a code file.
@@ -1106,13 +1143,20 @@ impl AppWindow {
             });
         }
 
-        // Statistics update on selection change.
+        // Statistics update on selection change (and on edit marks). Only
+        // the insert/selection_bound marks carry user intent; other marks
+        // (e.g. background marks) would just reschedule the same run.
         {
             let win = win.clone();
             tab.editor
                 .buffer
-                .connect_mark_set(move |_buf, _location, _mark| {
-                    win.schedule_stats();
+                .connect_mark_set(move |_buf, _location, mark| {
+                    if matches!(
+                        mark.name().as_deref(),
+                        Some("insert") | Some("selection_bound")
+                    ) {
+                        win.schedule_stats();
+                    }
                 });
         }
 
@@ -1226,7 +1270,11 @@ impl AppWindow {
             return;
         }
         if let Some(file) = tab.doc().file.clone() {
-            self.save_tab_to(tab.clone(), file);
+            let win = self.clone();
+            let tab = tab.clone();
+            glib::spawn_future_local(async move {
+                win.save_tab_to(tab, file).await;
+            });
         }
     }
 
@@ -1388,13 +1436,31 @@ impl AppWindow {
         self.load_file_into(&tab, file);
     }
 
-    /// Load a file into `tab` (used by routing and reload). On failure an
-    /// error dialog is shown and the tab resets to a new empty document.
+    /// Load a file into `tab` (used by routing and reload). The read and
+    /// decode run off the main thread (multi-megabyte files must not block
+    /// typing); on failure an error dialog is shown and the tab resets to a
+    /// new empty document.
     pub fn load_file_into(&self, tab: &Rc<TabState>, file: &gio::File) {
-        if let Err(e) = files::load_into_tab(self, tab, file) {
-            self.show_error(&i18n("Cannot open file"), &e);
-            self.reset_to_new_document(tab);
-        }
+        let win = self.clone();
+        let tab = tab.clone();
+        let file = file.clone();
+        glib::spawn_future_local(async move {
+            let f = file.clone();
+            match gio::spawn_blocking(move || files::read_and_decode(&f)).await {
+                Ok(Ok(decoded)) => win.apply_loaded(&tab, &file, &decoded),
+                Ok(Err(e)) => {
+                    win.show_error(&i18n("Cannot open file"), &e);
+                    win.reset_to_new_document(&tab);
+                }
+                Err(_) => {
+                    win.show_error(
+                        &i18n("Cannot open file"),
+                        &i18n("cannot read file"),
+                    );
+                    win.reset_to_new_document(&tab);
+                }
+            }
+        });
     }
 
     /// Reset the tab to a new empty, clean document (load-failure path).
@@ -1422,7 +1488,12 @@ impl AppWindow {
         let tab = self.active_tab();
         let file = tab.doc().file.clone();
         match file {
-            Some(file) => self.save_tab_to(tab, file),
+            Some(file) => {
+                let win = self.clone();
+                glib::spawn_future_local(async move {
+                    win.save_tab_to(tab, file).await;
+                });
+            }
             None => files::save_as_dialog(self, &tab),
         }
     }
@@ -1431,19 +1502,32 @@ impl AppWindow {
     /// register recents, drop the recovery snapshot. Saves the active tab.
     pub fn save_to(&self, file: gio::File) {
         let tab = self.active_tab();
-        self.save_tab_to(tab, file);
+        let win = self.clone();
+        glib::spawn_future_local(async move {
+            win.save_tab_to(tab, file).await;
+        });
     }
 
     /// Write `tab`'s document to `file`, associate it as the backing file,
     /// clear dirty, register recents, drop the recovery snapshot.
-    pub(crate) fn save_tab_to(&self, tab: Rc<TabState>, file: gio::File) {
+    ///
+    /// Encoding and the file write run off the main thread (a multi-megabyte
+    /// save must not block typing, `01-editing.md` §9). Edits made while
+    /// the write is in flight keep the document dirty — the next autosave
+    /// persists them.
+    pub async fn save_tab_to(&self, tab: Rc<TabState>, file: gio::File) {
         // A save starting reveals the auto-hidden bars (03/13 §2).
         self.reveal_bars();
         files::monitor::pause_tab(&tab);
         self.save_progress.set_reveal_child(true);
         let text = tab.editor.full_text();
-        let encoding = tab.doc().encoding.to_owned();
-        let result = files::write_to(&file, &text, &encoding);
+        let edits_at_start = tab.editor.edit_count();
+        let encoding_label = tab.doc().encoding.to_owned();
+        let f = file.clone();
+        let result =
+            gio::spawn_blocking(move || files::write_to(&f, &text, &encoding_label))
+                .await
+                .unwrap_or_else(|_| Err("cannot save file".to_owned()));
         self.save_progress.set_reveal_child(false);
 
         match result {
@@ -1452,7 +1536,9 @@ impl AppWindow {
                     let mut doc = tab.doc_mut();
                     doc.file = Some(file.clone());
                     doc.encoding = Box::leak(effective.into_boxed_str());
-                    doc.dirty = false;
+                    // The written text is what was captured at save start;
+                    // edits during the write stay dirty.
+                    doc.dirty = tab.editor.edit_count() != edits_at_start;
                 }
                 *tab.editor.flags.doc_dir.borrow_mut() = file.parent().and_then(|p| p.path());
                 // A session-chosen spell language persists on first save.
@@ -1463,8 +1549,10 @@ impl AppWindow {
                 self.update_title();
                 self.update_tab_title(&tab);
                 recents::add(&file);
-                files::delete_snapshot_tab(self, &tab);
-                self.cancel_snapshot_timer(&tab);
+                if !tab.doc().dirty {
+                    files::delete_snapshot_tab(self, &tab);
+                    self.cancel_snapshot_timer(&tab);
+                }
                 // Re-arm the file monitor after a grace delay so our own
                 // write does not trigger the external-change banner.
                 {
@@ -1521,7 +1609,7 @@ impl AppWindow {
             "save" => {
                 let file = tab.doc().file.clone();
                 match file {
-                    Some(file) => self.save_tab_to(tab.clone(), file),
+                    Some(file) => self.save_tab_to(tab.clone(), file).await,
                     None => files::save_as_dialog(self, &tab),
                 }
                 // A failed save aborts the close (dirty stays set).
@@ -2023,9 +2111,9 @@ impl AppWindow {
         let win = self.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(300), move || {
             if win.state.preview_generation.get() == generation {
-                let text = win.editor().full_text();
+                let text = win.editor().full_text_shared();
                 let doc_dir = win.editor().flags.doc_dir.borrow().clone();
-                win.preview.update(&text, doc_dir);
+                win.preview.update(text, doc_dir);
             }
             glib::ControlFlow::Break
         });
@@ -2261,25 +2349,48 @@ impl AppWindow {
     }
 
     /// Recompute statistics (background) and update the status button.
+    ///
+    /// The document totals come from the editor's incremental `StatsDoc`:
+    /// when nothing was edited since the last run they are read directly
+    /// (a selection change costs one selection-sized count), otherwise only
+    /// the edited lines are resynced off-thread. Never the whole document.
     pub fn update_stats_now(&self) {
         let win = self.clone();
-        let full = self.editor().full_text();
-        let selection_text: Option<String> = self
-            .editor()
+        let editor = self.editor();
+        let hint = editor.take_stats_hint();
+        let doc = editor.stats_doc();
+        let generation = editor.bump_stats_generation();
+        let full = hint.is_some().then(|| editor.full_text_shared());
+        let selection_text: Option<String> = editor
             .buffer
             .selection_bounds()
-            .map(|(s, e)| self.editor().buffer.text(&s, &e, true).into());
+            .map(|(s, e)| editor.buffer.text(&s, &e, true).into());
         let has_selection = selection_text.is_some();
 
         glib::spawn_future_local(async move {
             let handle = gio::spawn_blocking(move || {
-                let total = crate::markdown::stats::compute(&full);
+                let total_doc = match (hint, full) {
+                    (Some(dirty), Some(text)) => {
+                        let mut d = (*doc).clone();
+                        d.update(&text, dirty);
+                        std::sync::Arc::new(d)
+                    }
+                    _ => doc,
+                };
                 let selected = selection_text
                     .as_deref()
                     .map(crate::markdown::stats::compute);
-                (total, selected)
+                (total_doc, selected)
             });
-            let (total, selected) = handle.await.unwrap_or_default();
+            let Ok((total_doc, selected)) = handle.await else {
+                return;
+            };
+            // Drop stale results (a newer run superseded this one).
+            if !win.editor().stats_generation_is(generation) {
+                return;
+            }
+            win.editor().set_stats_doc(total_doc.clone());
+            let total = total_doc.totals();
             let setting = settings().default_statistic();
             let Some(stat) =
                 crate::markdown::stats::Statistic::parse_name(setting.as_str())
