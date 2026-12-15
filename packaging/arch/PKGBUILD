@@ -12,7 +12,7 @@ pkgdesc="Distraction-free Markdown editor for the Linux desktop"
 arch=('x86_64' 'aarch64')
 url="https://github.com/hakergeniusz/griffel"
 license=('MIT')
-depends=('gtk4' 'libadwaita' 'gtksourceview5' 'webkitgtk-6.0' 'enchant')
+depends=('gtk4' 'libadwaita' 'gtksourceview5' 'webkitgtk-6.0')
 optdepends=('pandoc: live preview and export'
             'typst: Typst PDF export'
             'texlive-xetex: LaTeX PDF export')

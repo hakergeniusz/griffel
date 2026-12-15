@@ -1,5 +1,7 @@
 //! Griffel — a distraction-free Markdown editor.
 
+#![forbid(unsafe_code)]
+
 mod app;
 mod appearance;
 mod converter;

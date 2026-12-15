@@ -602,6 +602,22 @@ mod tests {
     }
 
     #[test]
+    fn separator_for_locale_table() {
+        assert_eq!(separator_for_locale(""), "");
+        assert_eq!(separator_for_locale("C"), "");
+        assert_eq!(separator_for_locale("POSIX"), "");
+        assert_eq!(separator_for_locale("en_US.UTF-8"), ",");
+        assert_eq!(separator_for_locale("en_GB"), ",");
+        assert_eq!(separator_for_locale("ja_JP.UTF-8"), ",");
+        assert_eq!(separator_for_locale("de_DE.UTF-8"), ".");
+        assert_eq!(separator_for_locale("pt_BR.UTF-8"), ".");
+        assert_eq!(separator_for_locale("de_DE@euro"), ".");
+        assert_eq!(separator_for_locale("fr_FR.UTF-8"), "\u{202F}");
+        assert_eq!(separator_for_locale("pl_PL.UTF-8"), "\u{202F}");
+        assert_eq!(separator_for_locale("ru_RU.UTF-8"), "\u{202F}");
+    }
+
+    #[test]
     fn words_basic() {
         assert_eq!(count_words("hello world foo"), 3);
         assert_eq!(count_words("  spaced   out  "), 2);
@@ -729,20 +745,43 @@ mod tests {
     }
 }
 
+/// Digit grouping separator for a locale name such as `en_US.UTF-8` or
+/// `de_DE@euro`. The C/POSIX locale groups nothing. This replaces the C
+/// `localeconv()` call (which dereferenced raw C pointers): the table
+/// covers the locales Griffel ships translations for,
+/// and anything else falls back to a comma. The tradeoff versus
+/// `localeconv()` is that an exotic active locale outside the table gets
+/// the fallback instead of its exact separator.
+fn separator_for_locale(name: &str) -> &'static str {
+    let name = name.split(['.', '@']).next().unwrap_or("");
+    if name.is_empty() || name == "C" || name == "POSIX" {
+        return "";
+    }
+    match name.split('_').next().unwrap_or("") {
+        // Narrow no-break space (fr/pl/ru/uk and the Nordic/Hungarian/
+        // Czech conventions; visually identical to a plain space).
+        "fr" | "pl" | "ru" | "uk" | "sv" | "nb" | "nn" | "hu" | "cs" => "\u{202F}",
+        "de" | "es" | "it" | "pt" | "nl" | "da" | "tr" | "el" | "ro" | "id" => ".",
+        _ => ",",
+    }
+}
+
+/// The separator for the active locale: `LC_ALL`, then `LC_NUMERIC`, then
+/// `LANG` (the usual POSIX precedence for the numeric category).
+fn thousands_separator() -> &'static str {
+    let raw = ["LC_ALL", "LC_NUMERIC", "LANG"]
+        .iter()
+        .find_map(|key| std::env::var(key).ok())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_default();
+    separator_for_locale(&raw)
+}
+
 /// Format `n` with the active locale's digit grouping separator
 /// (`03-behavior/14-presentation-details.md` §4); read time and other
 /// non-grouped numbers bypass this.
 pub fn group_thousands(n: u64) -> String {
-    let sep = unsafe {
-        let lc = libc::localeconv();
-        if lc.is_null() || (*lc).thousands_sep.is_null() {
-            String::new()
-        } else {
-            std::ffi::CStr::from_ptr((*lc).thousands_sep)
-                .to_string_lossy()
-                .into_owned()
-        }
-    };
+    let sep = thousands_separator();
     let digits = n.to_string();
     let bytes = digits.as_bytes();
     if sep.is_empty() || bytes.len() <= 3 {

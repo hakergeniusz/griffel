@@ -15,10 +15,11 @@ adw = { package = "libadwaita", version = "0.8", features = ["v1_5"] }
 percent-encoding = "2.3.2"
 regex = "1.13.1"
 sourceview5 = { version = "0.10", features = ["v5_4"] }
-unicode-segmentation = "1.13.3"
-libc = "0.2"
 webkit6 = { version = "0.5", features = ["v2_42"] }
 gettext = "0.4.0"
+# Pure-Rust hunspell-format spell checking (reads system .dic/.aff files);
+# suggestions are feature-gated upstream and only run on demand.
+zspell = { version = "0.5", features = ["unstable-suggestions"] }
 
 # Release tuning: cross-crate inlining matters for the per-keystroke paths
 # (incremental line caches, tag application). Thin LTO keeps CI build times

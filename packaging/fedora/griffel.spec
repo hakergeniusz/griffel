@@ -15,7 +15,6 @@ BuildRequires:  pkgconfig(gtk4) >= 4.10
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.4
 BuildRequires:  pkgconfig(gtksourceview-5) >= 5.4
 BuildRequires:  pkgconfig(webkitgtk-6.0)
-BuildRequires:  pkgconfig(enchant-2)
 # No -debuginfo/-debugsource subpackages: the release pipeline ships the
 # main RPM only.
 %define debug_package %{nil}
