@@ -771,8 +771,7 @@ fn separator_for_locale(name: &str) -> &'static str {
 fn thousands_separator() -> &'static str {
     let raw = ["LC_ALL", "LC_NUMERIC", "LANG"]
         .iter()
-        .find_map(|key| std::env::var(key).ok())
-        .filter(|value| !value.is_empty())
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()))
         .unwrap_or_default();
     separator_for_locale(&raw)
 }
