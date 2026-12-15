@@ -44,7 +44,7 @@ impl Default for SpellRunner {
 
 /// Incrementally maintained spell state for one document: per-line
 /// misspelled ranges plus the cross-line fence/front-matter state, with a
-/// per-word enchant result cache (repeated words in a multi-megabyte
+/// per-word spellcheck result cache (repeated words in a multi-megabyte
 /// document cost one lookup each, not one per occurrence).
 pub struct SpellDoc {
     cache: crate::editor::line_cache::LineCache<SpellProc>,
@@ -204,7 +204,7 @@ impl crate::editor::line_cache::LineProcessor for SpellProc {
     }
 }
 
-/// `scan_line` plus the enchant lookup with the per-word cache.
+/// `scan_line` plus the spellcheck lookup with the per-word cache.
 fn scan_line_checked(
     content: &str,
     base: usize,
@@ -288,8 +288,8 @@ impl SpellRunner {
         });
     }
 
-    /// Suggestions for the context menu (called on the main thread; a few
-    /// enchant calls are fast enough to be interactive).
+    /// Suggestions for the context menu (called on the main thread; a
+    /// single-word lookup is fast enough to be interactive).
     pub fn suggestions(&self, lang: Option<&str>, word: &str) -> Vec<String> {
         self.checker
             .as_ref()
@@ -554,7 +554,7 @@ mod tests {
     #[test]
     fn misspelled_ranges_uses_checker() {
         let Some(sp) = SpellChecker::new() else {
-            eprintln!("no enchant available; skipping");
+            eprintln!("no spell checker available; skipping");
             return;
         };
         let langs = sp.available_languages();
@@ -659,7 +659,7 @@ mod incremental {
     #[test]
     fn incremental_matches_reference_through_random_edits() {
         let Some(sp) = SpellChecker::new() else {
-            eprintln!("no enchant available; skipping");
+            eprintln!("no spell checker available; skipping");
             return;
         };
         let langs = sp.available_languages();

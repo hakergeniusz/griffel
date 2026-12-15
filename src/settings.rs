@@ -2,24 +2,65 @@
 //! embedded in the binary's GResource bundle.
 
 use gio::prelude::*;
+use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub const SCHEMA_ID: &str = "io.github.hakergeniusz.Griffel";
 
-static SETTINGS: OnceLock<Settings> = OnceLock::new();
+/// Directory holding the materialized compiled schema, written exactly
+/// once per process (shared by every thread's settings handle).
+static SCHEMA_DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
-pub fn settings() -> &'static Settings {
-    SETTINGS.get().expect("settings not initialized")
+fn schema_dir() -> Result<&'static std::path::Path, String> {
+    SCHEMA_DIR
+        .get_or_init(|| {
+            // The compiled schema is embedded in the binary; this glib has
+            // no schema-source-from-resource constructor, so materialize
+            // it into a cache directory once and load sources from there.
+            let bytes: &'static [u8] =
+                include_bytes!(concat!(env!("OUT_DIR"), "/gschemas.compiled"));
+            let dir = glib::user_cache_dir().join("griffel").join("schemas");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("gschemas.compiled"), bytes).map_err(|e| e.to_string())?;
+            Ok(dir)
+        })
+        .as_ref()
+        .map(|p| p.as_path())
+        .map_err(|e| e.clone())
 }
 
-/// Install the embedded schema as a chained schema source and construct the
-/// application settings. Must be called once before any `settings()` use.
+thread_local! {
+    /// One `Settings` handle per thread. `gio::Settings` is not
+    /// `Send`/`Sync`, so a single process-wide handle would need unchecked
+    /// trait impls asserting the C side is thread-safe; per-thread handles
+    /// (clones of the same GObject, backed by the same dconf database)
+    /// avoid that entirely. The main thread's handle lives for the whole
+    /// process, which is where `changed` handlers are registered.
+    static SETTINGS: RefCell<Option<Settings>> = const { RefCell::new(None) };
+}
+
+/// The calling thread's settings handle, constructing it on first use.
+/// Returns an owned clone (a GObject refcount bump), so callers simply
+/// use it as a temporary: `settings().boolean("spellcheck")`.
+pub fn settings() -> Settings {
+    SETTINGS.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(
+                Settings::new_embedded()
+                    .expect("settings schema failed to load; call settings::init() first"),
+            );
+        }
+        slot.as_ref().unwrap().clone()
+    })
+}
+
+/// Validate the embedded schema and construct the main thread's settings.
+/// Must be called once before any `settings()` use on worker threads.
 pub fn init() -> Result<(), String> {
-    if SETTINGS.get().is_some() {
-        return Ok(());
-    }
-    let set = Settings::new_embedded().map_err(|e| e.to_string())?;
-    let _ = SETTINGS.set(set);
+    Settings::new_embedded().map_err(|e| e.to_string())?;
+    let _ = settings();
     Ok(())
 }
 
@@ -28,28 +69,12 @@ pub struct Settings {
     s: gio::Settings,
 }
 
-// GSettings is thread-safe on the C side; all callers use it read-mostly
-// from the main thread, but worker threads read too.
-unsafe impl Send for Settings {}
-unsafe impl Sync for Settings {}
-
 impl Settings {
     fn new_embedded() -> Result<Self, glib::Error> {
-        // The compiled schema is embedded in the binary; this glib has no
-        // schema-source-from-resource constructor, so materialize it into a
-        // cache directory and load the source from there, chaining the
-        // system default as parent.
-        let bytes: &'static [u8] =
-            include_bytes!(concat!(env!("OUT_DIR"), "/gschemas.compiled"));
-        let dir = glib::user_cache_dir().join("griffel").join("schemas");
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| glib::Error::new(gio::IOErrorEnum::Failed, &e.to_string()))?;
-        let path = dir.join("gschemas.compiled");
-        std::fs::write(&path, bytes)
-            .map_err(|e| glib::Error::new(gio::IOErrorEnum::Failed, &e.to_string()))?;
-
+        let dir = schema_dir()
+            .map_err(|e| glib::Error::new(gio::IOErrorEnum::Failed, &e))?;
         let parent = gio::SettingsSchemaSource::default();
-        let source = gio::SettingsSchemaSource::from_directory(&dir, parent.as_ref(), true)?;
+        let source = gio::SettingsSchemaSource::from_directory(dir, parent.as_ref(), true)?;
         let schema = source
             .lookup(SCHEMA_ID, true)
             .ok_or_else(|| glib::Error::new(gio::IOErrorEnum::Failed, "schema not found"))?;
@@ -59,7 +84,10 @@ impl Settings {
     }
 
     pub fn changed<F: Fn(&Settings, &str) + 'static>(&self, f: F) -> glib::SignalHandlerId {
-        self.s.connect_changed(None::<&str>, move |_, key| f(settings(), key))
+        self.s.connect_changed(None::<&str>, move |_, key| {
+            let current = settings();
+            f(&current, key)
+        })
     }
 
     pub fn inner(&self) -> &gio::Settings {

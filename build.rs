@@ -27,22 +27,7 @@ fn main() {
         .arg("resources/griffel.gresource.xml"));
     println!("cargo:rerun-if-changed=resources");
 
-    // enchant-2: spell checking (dynamically linked system library).
-    let enchant = Command::new("pkg-config")
-        .args(["--libs", "--cflags", "enchant-2"])
-        .output()
-        .expect("pkg-config must be available to locate enchant-2");
-    if !enchant.status.success() {
-        panic!("enchant-2 development files not found: {}",
-            String::from_utf8_lossy(&enchant.stderr));
-    }
-    for flag in String::from_utf8_lossy(&enchant.stdout).split_whitespace() {
-        if let Some(lib) = flag.strip_prefix("-l") {
-            println!("cargo:rustc-link-lib=dylib={lib}");
-        } else if let Some(path) = flag.strip_prefix("-L") {
-            println!("cargo:rustc-link-search=native={path}");
-        }
-    }
+    // Spell checking is pure Rust (zspell): no native library to link.
     // Translations: compile each po/<lang>.po into an .mo and list the
     // pairs in a generated manifest for i18n.rs. A missing msgfmt
     // (gettext-tools) degrades to an English-only build with a warning

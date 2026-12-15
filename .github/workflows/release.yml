@@ -33,7 +33,6 @@ jobs:
             libadwaita-1-dev \
             libgtksourceview-5-dev \
             libwebkitgtk-6.0-dev \
-            libenchant-2-dev \
             debhelper \
             build-essential \
             cargo
@@ -87,7 +86,7 @@ jobs:
         run: |
           dnf install -y git cargo rpm-build gettext \
             gtk4-devel libadwaita-devel gtksourceview5-devel \
-            webkitgtk6.0-devel enchant2-devel
+            webkitgtk6.0-devel
 
       - uses: actions/checkout@v4
 

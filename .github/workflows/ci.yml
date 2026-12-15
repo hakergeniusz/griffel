@@ -22,8 +22,7 @@ jobs:
             libgtk-4-dev \
             libadwaita-1-dev \
             libgtksourceview-5-dev \
-            libwebkitgtk-6.0-dev \
-            libenchant-2-dev
+            libwebkitgtk-6.0-dev
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

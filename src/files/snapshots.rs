@@ -10,10 +10,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-fn snapshot_dir() -> PathBuf {
-    let base = std::env::var("XDG_STATE_HOME")
+fn state_base() -> PathBuf {
+    std::env::var("XDG_STATE_HOME")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| glib::home_dir().join(".local").join("state"));
+        .unwrap_or_else(|_| glib::home_dir().join(".local").join("state"))
+}
+
+fn snapshot_dir_in(base: &Path) -> PathBuf {
     let dir = base.join("griffel").join("snapshots");
     if let Ok(()) = fs::create_dir_all(&dir) {}
     // Best-effort mode 0750 on the directory.
@@ -23,6 +26,10 @@ fn snapshot_dir() -> PathBuf {
         let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o750));
     }
     dir
+}
+
+fn snapshot_dir() -> PathBuf {
+    snapshot_dir_in(&state_base())
 }
 
 fn companion(path: &Path) -> PathBuf {
@@ -158,8 +165,8 @@ pub struct Recovery {
     pub preview: String,
 }
 
-fn snapshot_paths() -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(snapshot_dir()) else {
+fn snapshot_paths_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut snaps: Vec<PathBuf> = entries
@@ -172,9 +179,17 @@ fn snapshot_paths() -> Vec<PathBuf> {
     snaps
 }
 
+fn snapshot_paths() -> Vec<PathBuf> {
+    snapshot_paths_in(&snapshot_dir())
+}
+
 /// Snapshots still on disk, oldest first, for the Preferences list.
 pub fn list_recoveries() -> Vec<Recovery> {
-    snapshot_paths()
+    list_recoveries_in(&snapshot_dir())
+}
+
+fn list_recoveries_in(dir: &Path) -> Vec<Recovery> {
+    snapshot_paths_in(dir)
         .into_iter()
         .filter_map(|path| {
             let text = fs::read_to_string(&path).ok()?;
@@ -273,10 +288,6 @@ pub fn recover_one(app: &gtk::Application, snap: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    // `XDG_STATE_HOME` is process-global; serialize tests that change it.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn snapshot_is_rewritten_only_after_an_edit() {
@@ -288,19 +299,17 @@ mod tests {
 
     #[test]
     fn lists_and_discards_recoveries() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("griffel-snap-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        unsafe { std::env::set_var("XDG_STATE_HOME", &dir) };
 
-        let snaps = snapshot_dir();
+        let snaps = snapshot_dir_in(&dir);
         fs::write(snaps.join("a"), "  \nFirst line\nsecond line\n").unwrap();
         fs::write(snaps.join("a.orig"), "/tmp/doc.md\n").unwrap();
         // An orphan companion is not a recovery.
         fs::write(snaps.join("b.orig"), "/tmp/other.md\n").unwrap();
 
-        let list = list_recoveries();
+        let list = list_recoveries_in(&snaps);
         assert_eq!(list.len(), 1, "{list:?}");
         assert_eq!(list[0].preview, "First line");
         assert_eq!(
@@ -309,9 +318,8 @@ mod tests {
         );
 
         discard(&list[0].path);
-        assert!(list_recoveries().is_empty());
+        assert!(list_recoveries_in(&snaps).is_empty());
 
-        unsafe { std::env::remove_var("XDG_STATE_HOME") };
         let _ = fs::remove_dir_all(&dir);
     }
 }
