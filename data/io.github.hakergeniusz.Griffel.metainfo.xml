@@ -31,6 +31,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="51.0.0-rc.3" date="2026-12-15">
+      <description>
+        <p>Third release candidate: all unsafe code is removed. Spell
+        checking now uses the pure-Rust zspell library instead of the
+        enchant C library, and the crate forbids unsafe code outright.</p>
+      </description>
+    </release>
     <release version="51.0.0-rc.2" date="2026-11-25">
       <description>
         <p>Second release candidate: large documents are now handled

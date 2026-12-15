@@ -1,3 +1,12 @@
+griffel (51.0.0~rc3-1) unstable; urgency=medium
+
+  * Third release candidate of the 51.0.0 series.
+  * Remove all unsafe code: spell checking moves from the enchant C
+    library to the pure-Rust zspell crate, settings use per-thread
+    handles, and number grouping no longer calls localeconv.
+
+ -- hakergeniusz <hakergeniusz@users.noreply.github.com>  Tue, 15 Dec 2026 12:00:00 +0000
+
 griffel (51.0.0~rc2-1) unstable; urgency=medium
 
   * Second release candidate of the 51.0.0 series.
