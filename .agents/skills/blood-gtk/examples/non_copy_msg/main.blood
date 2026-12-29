@@ -1,0 +1,78 @@
+/// Non-`Copy` `Msg` enum owning `str` / `Vec<str>` payloads in Blood 0.0.26.
+namespace skill_non_copy
+
+@derive(Eq, Show)
+pub enum Msg {
+    SetDraft { text: str }
+    AddTag
+    ApplyTags { tags: Vec<str> }
+    Clear
+}
+
+pub struct State {
+    pub draft: str = ""
+    pub tags: Vec<str> = ["gtk4", "blood"]
+}
+
+pub fn draw(s: State, mut v: adw.app.View<Msg>) {
+    v.page("Tags", "Non-Copy Msg ownership recipe") { mut v =>
+        v.section("Add Tag", "") { mut v =>
+            v.text_row("New Tag", s.draft, { t => .SetDraft { text: t.clone() } })
+        }
+        v.center_row(8i32) { mut v =>
+            v.primary_pill("Add", .AddTag)
+            v.pill("Presets", .ApplyTags { tags: ["linux", "wayland", "adwaita"] })
+            v.danger_pill("Clear", .Clear)
+        }
+        v.kv_row("Count", "Owned tags in State", "${s.tags.len()}")
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: adw.app.Cmds<Msg>) {
+    match move msg {
+        .SetDraft { text } => s.draft = move text
+        .AddTag => {
+            if !s.draft.is_empty() {
+                let item = s.draft.clone()
+                s.tags.push(move item)
+                s.draft = ""
+            }
+        }
+        .ApplyTags { tags } => {
+            s.tags = move tags
+            cmds.toast("Applied presets", 2u32)
+        }
+        .Clear => s.tags.clear()
+    }
+}
+
+pub fn main() -> u8 fails { gobject.GError } {
+    provide { gobject.Sys, gtk.Sys, adw.Sys } {
+        adw.app.launch("Tags", State {}, draw, on)?
+    }
+}
+
+test "skill_non_copy_msg_recipe" {
+    provide { adw.app.TestBackend } {
+        let app = adw.app.TestRunner.open<State, Msg>(
+            adw.app.RunConfig { title: "Tags" },
+            State {},
+        )?
+        defer app.close()
+
+        let _ = app.render(draw)?
+        assert adw.app.TestControl.push_text("en#0", "native")
+        assert app.pump(draw, on)? == 1u64
+        assert adw.app.TestControl.push_click("btn#0")
+        assert app.pump(draw, on)? == 1u64
+        assert app.state.tags.len() == 3u64
+        assert app.state.tags[2u64] == "native"
+
+        assert adw.app.TestControl.push_click("btn#1")
+        assert app.pump(draw, on)? == 1u64
+        assert app.state.tags == ["linux", "wayland", "adwaita"]
+
+        app.close()
+        assert adw.app.TestControl.counters().live_widgets == 0u64
+    }
+}

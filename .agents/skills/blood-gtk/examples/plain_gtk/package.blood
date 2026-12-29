@@ -1,0 +1,8 @@
+Package {
+    name: "skill_plain_gtk"
+    entry: "skill_plain_gtk.main"
+    deps: [
+        Dep { name: "gobject", allow_ffi: true },
+        Dep { name: "gtk", allow_ffi: true },
+    ]
+}
