@@ -168,3 +168,13 @@ pub fn web_view_load_html_s(web: u64, html: str) needs { Shim } {
     let b = std.bytes.of_str(html)
     Shim.web_view_load_html(web, b.view_of())
 }
+
+pub fn label_set_text_s(lbl: u64, text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.label_set_text(lbl, b.view_of())
+}
+
+pub fn buffer_replace_range_s(buf: u64, start: i32, end: i32, text: str) -> i32 needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.buffer_replace_range(buf, start, end, b.view_of())
+}
