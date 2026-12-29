@@ -1,0 +1,66 @@
+/// Minimal zero-key `adw.app` counter recipe with headless test.
+namespace skill_counter
+
+@derive(Copy, Eq, Show)
+pub enum Msg { Inc, Dec, Reset }
+
+@derive(Copy)
+pub struct State {
+    pub count: i64 = 0i64
+}
+
+pub fn draw(s: State, mut v: adw.app.View<Msg>) {
+    v.page("Counter", "Zero-key adw.app recipe") { mut v =>
+        v.title1("${s.count}")
+        v.center_row(10i32) { mut v =>
+            v.pill("-1", .Dec)
+            v.primary_pill("+1", .Inc)
+            v.pill("Reset", .Reset)
+            v.sensitive(s.count != 0i64)
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: adw.app.Cmds<Msg>) {
+    match msg {
+        .Inc => s.count += 1i64
+        .Dec => s.count -= 1i64
+        .Reset => {
+            s.count = 0i64
+            cmds.toast("Counter reset", 2u32)
+        }
+    }
+}
+
+pub fn main() -> u8 fails { gobject.GError } {
+    provide { gobject.Sys, gtk.Sys, adw.Sys } {
+        adw.app.launch("Counter", State {}, draw, on)?
+    }
+}
+
+test "skill_counter_recipe" {
+    provide { adw.app.TestBackend } {
+        let app = adw.app.TestRunner.open<State, Msg>(
+            adw.app.RunConfig { title: "Counter" },
+            State {},
+        )?
+        defer app.close()
+
+        let s0 = app.render(draw)?
+        assert s0.duplicate_keys == 0u64
+
+        assert adw.app.TestControl.push_click("btn#1")
+        assert app.pump(draw, on)? == 1u64
+        assert app.state.count == 1i64
+        let lbl = adw.app.TestControl.find_key("t1#0")
+        assert lbl is .Some(w) && w.text == "1"
+
+        assert adw.app.TestControl.push_click("btn#2")
+        assert app.pump(draw, on)? == 1u64
+        assert app.state.count == 0i64
+        assert adw.app.TestControl.toasts().len() == 1u64
+
+        app.close()
+        assert adw.app.TestControl.counters().live_widgets == 0u64
+    }
+}

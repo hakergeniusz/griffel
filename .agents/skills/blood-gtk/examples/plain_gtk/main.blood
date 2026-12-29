@@ -1,0 +1,46 @@
+/// Plain GTK4 recipe with zero `libadwaita-1` dependency and linear `gobject.Owned<T>` cleanup.
+namespace skill_plain_gtk
+
+pub fn main() -> u8 fails { gobject.GError } {
+    provide { gobject.Sys, gtk.Sys, gtk.GirSys } {
+        let app = gtk.app_new("org.example.SkillPlainGtk", gtk.APP_NON_UNIQUE)?
+        defer {
+            gtk.Sys.app_release(gobject.as_handle(app).raw())
+            gobject.unref(move app)
+        }
+
+        let win = gtk.app_window_new(gobject.as_handle(app))?
+        defer gobject.unref(move win)
+        let win_h = gobject.as_handle(win)
+        gtk.Sys.window_set_title(win_h.raw(), "Plain GTK4")
+        gtk.Sys.window_set_default_size(win_h.raw(), 400i32, 260i32)
+
+        // Direct GIR-generated widget returning linear `gobject.Owned<gtk.Calendar>`
+        let cal = gtk.Calendar.new()?
+        defer gobject.unref(move cal)
+        gtk.Sys.window_set_child(win_h.raw(), gobject.as_handle(cal).raw())
+
+        let close_slot: u32 = 1u32
+        let _ = gtk.Sys.window_connect_close(win_h.raw(), close_slot)
+        gtk.Sys.window_present(win_h.raw())
+
+        let evs: Vec<gobject.RawEvent> = Vec.with_capacity<gobject.RawEvent>(32u64)
+        for _ in 0..32u64 { evs.push(gobject.RawEvent {}) }
+        let tbuf: Vec<u8> = Vec.with_capacity<u8>(1024u64)
+        for _ in 0..1024u64 { tbuf.push(0u8) }
+
+        let running = true
+        while running {
+            let tw: u64 = 0u64
+            let n = gobject.Sys.poll_events(1i32, mut evs, mut tbuf, mut tw)
+            let i: u64 = 0u64
+            while i < n {
+                if evs[i].kind == gobject.EV_CLOSE_REQUEST && evs[i].slot == close_slot {
+                    running = false
+                }
+                i += 1u64
+            }
+        }
+        0u8
+    }
+}

@@ -1,0 +1,145 @@
+/// Master-detail split view with stable entity keys, `v.show_content`, `v.memo`,
+/// and command-driven `v.vlist_slot` (`cmds.set_vlist_rows`).
+namespace skill_list_detail
+
+pub struct Note {
+    pub id: u64
+    pub title: str
+    pub body: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Select { index: i32 }
+    DeleteSelected
+    RefreshLog
+    RowActivated { pos: u32 }
+}
+
+pub struct State {
+    pub notes: Vec<Note> = [
+        Note { id: 101u64, title: "Release Checklist", body: "Verify check, lint, tests, and live GTK4." },
+        Note { id: 102u64, title: "Architecture", body: "Keep draw pure; run heavy scans inside on." },
+    ]
+    pub selected: i32 = 0i32
+    pub show_content: bool = false
+    pub detail_rev: u64 = 1u64
+    pub last_row: u32 = 0u32
+}
+
+pub fn draw(s: State, mut v: adw.app.View<Msg>) {
+    v.split_view("split", "Notes", "Detail", 600i32) { mut v =>
+        v.sidebar { mut v =>
+            v.toolbar_view("sb_tv", "Notes", "${s.notes.len()} items") { mut v =>
+                v.scroll("sb_scroll") { mut v =>
+                    v.listbox("note_list", .Single, s.selected, { i => .Select { index: i } }) { mut v =>
+                        let i: u64 = 0u64
+                        while i < s.notes.len() {
+                            // Always key dynamic items by stable entity ID, never by loop index!
+                            v.label("note_${s.notes[i].id}", s.notes[i].title)
+                            v.xalign(0.0f32)
+                            v.margin_all(8i32)
+                            i += 1u64
+                        }
+                    }
+                    v.css("navigation-sidebar")
+                }
+            }
+        }
+        v.content { mut v =>
+            v.toolbar_view("ct_tv", "Detail", "") { mut v =>
+                v.header_button_end("del_btn", "user-trash-symbolic", "Delete Note", .DeleteSelected)
+                v.vbox("ct_col", 12i32) { mut v =>
+                    v.memo("detail_memo", s.detail_rev) { mut v =>
+                        if s.selected >= 0i32 && s.selected.to_u64() < s.notes.len() {
+                            let cur = s.notes[s.selected.to_u64()]
+                            v.label("det_title", cur.title)
+                            v.css("title-2")
+                            v.label("det_body", cur.body)
+                            v.wrap(true)
+                        } else {
+                            v.status_page("empty", adw.app.StatusOptions {
+                                icon: "document-edit-symbolic",
+                                title: "No Note Selected",
+                                description: "Choose a note from the sidebar.",
+                            })
+                        }
+                    }
+                    v.button("load_log", "Load Activity", .RefreshLog)
+                    v.scroll("log_sc") { mut v =>
+                        v.vlist_slot("activity_list", { pos => .RowActivated { pos } })
+                    }
+                    v.expand(.Both)
+                }
+                v.margin_all(16i32)
+            }
+        }
+    }
+    v.show_content(s.show_content)
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: adw.app.Cmds<Msg>) {
+    match msg {
+        .Select { index } => {
+            s.selected = index
+            s.show_content = true
+            s.detail_rev += 1u64
+        }
+        .DeleteSelected => {
+            if s.selected >= 0i32 && s.selected.to_u64() < s.notes.len() {
+                let _ = s.notes.remove(s.selected.to_u64()) ?? Note { id: 0u64, title: "", body: "" }
+                s.selected = if s.notes.is_empty() { -1i32 } else { 0i32 }
+                s.detail_rev += 1u64
+            }
+        }
+        .RefreshLog => {
+            cmds.set_vlist_rows("activity_list", "INFO\tLoaded notes\t2 entries\n")
+        }
+        .RowActivated { pos } => s.last_row = pos
+    }
+}
+
+pub fn main() -> u8 fails { gobject.GError } {
+    provide { gobject.Sys, gtk.Sys, adw.Sys } {
+        adw.app.launch("Notes", State {}, draw, on)?
+    }
+}
+
+test "skill_list_detail_stable_keys_and_vlist_slot" {
+    provide { adw.app.TestBackend } {
+        let app = adw.app.TestRunner.open<State, Msg>(
+            adw.app.RunConfig { title: "Notes" },
+            State {},
+        )?
+        defer app.close()
+
+        let s0 = app.render(draw)?
+        assert s0.duplicate_keys == 0u64
+        let h102 = match adw.app.TestControl.find_key("note_102") {
+            .Some(w) => w.handle
+            .None => 0u64
+        }
+        assert h102 != 0u64
+
+        // Selecting a row sets show_content = true for mobile navigation
+        assert adw.app.TestControl.push_select("note_list", 1i32)
+        assert app.pump(draw, on)? == 1u64
+        assert app.state.show_content
+        let sp = adw.app.TestControl.find_key("split")
+        assert sp is .Some(w) && w.show_content
+
+        // Deleting row 0 preserves note_102's existing GTK handle!
+        let _ = app.send(.Select { index: 0i32 }, draw, on)?
+        let _ = app.send(.DeleteSelected, draw, on)?
+        let w102 = adw.app.TestControl.find_key("note_102")
+        assert w102 is .Some(w) && w.handle == h102
+
+        // Command-driven VList upload
+        assert adw.app.TestControl.push_click("load_log")
+        assert app.pump(draw, on)? == 1u64
+        assert adw.app.TestControl.counters().vlist_uploads == 1u64
+
+        app.close()
+        assert adw.app.TestControl.counters().live_widgets == 0u64
+    }
+}

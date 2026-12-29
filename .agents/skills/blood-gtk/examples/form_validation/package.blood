@@ -1,0 +1,10 @@
+Package {
+    name: "skill_form"
+    entry: "skill_form.main"
+    deps: [
+        Dep { name: "gobject", allow_ffi: true },
+        Dep { name: "gtk", allow_ffi: true },
+        Dep { name: "adw", allow_ffi: true },
+        Dep { name: "adw.app", allow_ffi: true },
+    ]
+}
