@@ -1,3 +1,0 @@
-[D-BUS Service]
-Name=io.github.hakergeniusz.Griffel-blood
-Exec=/app/bin/griffel --gapplication-service
