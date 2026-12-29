@@ -1,0 +1,26 @@
+Package {
+    name: "griffel"
+    version: "0.1.0"
+    entry: "griffel.main"
+    deps: [
+        Dep {
+            name: "gobject"
+            source: .Git { url: "https://github.com/nskier/blood-gtk.git", tag: "v0.4.0", path: "pkg/gobject" }
+            allow_ffi: true
+        },
+        Dep {
+            name: "gtk"
+            source: .Git { url: "https://github.com/nskier/blood-gtk.git", tag: "v0.4.0", path: "pkg/gtk" }
+            allow_ffi: true
+        },
+        Dep { name: "regex", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["gr_*"]
+        linux: Link {
+            c_sources: ["shim/griffel_shim.c"]
+            c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter"]
+            libs: ["gtksourceview-5", "webkitgtk-6.0", "javascriptcoregtk-6.0", "soup-3.0", "adwaita-1", "gtk-4", "gobject-2.0", "gio-2.0", "glib-2.0"]
+        }
+    }
+}
