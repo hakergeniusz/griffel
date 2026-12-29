@@ -88,6 +88,17 @@ pub fn match_before(hits: Vec<(u64, u64)>, cursor: u64, wrap: bool) -> Option<u6
     if wrap { .Some(hits.len() - 1u64) } else { .None }
 }
 
+/// Whether the current selection is exactly one of the matches.
+pub fn selection_is_match(hits: Vec<(u64, u64)>, start: u64, end: u64) -> bool {
+    let i = 0u64
+    while i < hits.len() {
+        let (lo, hi) = hits[i]
+        if lo == start && hi == end { return true }
+        i += 1u64
+    }
+    false
+}
+
 /// Replace the match at `idx` in `hits` and return the new text plus the
 /// cursor position right after the inserted replacement.
 pub fn replace_at(text: str, hits: Vec<(u64, u64)>, idx: u64, replacement: str) -> (str, u64) {
@@ -124,6 +135,9 @@ test "search_replace_and_navigation" {
     assert match_after(hits, 100u64, true) == .Some(0u64)
     assert match_after(hits, 100u64, false) == .None
     assert match_before(hits, 0u64, true) == .Some(2u64)
+    assert selection_is_match(hits, 9u64, 12u64)
+    assert !selection_is_match(hits, 9u64, 11u64)
+    assert !selection_is_match([], 0u64, 0u64)
     let (text, pos) = replace_at("a cat, a cat", hits, 0u64, "dog")
     assert text == "a dog, a cat"
     assert pos == 5u64

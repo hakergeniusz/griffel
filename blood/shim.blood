@@ -108,7 +108,16 @@ pub extern service Shim {
     fn buffer_undo(buf: u64) -> i32 = "gr_buffer_undo"
     fn buffer_redo(buf: u64) -> i32 = "gr_buffer_redo"
     fn buffer_dim_range(buf: u64, start: i32, end: i32, dim: i32) = "gr_buffer_dim_range"
+    fn buffer_dim_outside(buf: u64, start: i32, end: i32, active: i32) = "gr_buffer_dim_outside"
+    fn buffer_apply_tag(buf: u64, tag: [u8], start: i32, end: i32) = "gr_buffer_apply_tag_range"
+    fn buffer_clear_markup(buf: u64) = "gr_buffer_clear_markup"
+    fn buffer_clear_search(buf: u64) = "gr_buffer_clear_search"
+    fn buffer_begin_user_action(buf: u64) = "gr_buffer_begin_user_action"
+    fn buffer_end_user_action(buf: u64) = "gr_buffer_end_user_action"
+    fn source_view_set_hemingway(v: u64, enabled: i32) = "gr_source_view_set_hemingway"
     fn view_scroll_to_cursor(v: u64, buf: u64) = "gr_view_scroll_to_cursor"
+    fn widget_shake(w: u64) = "gr_widget_shake"
+    fn monotonic_ms() -> u64 = "gr_monotonic_ms"
 
     fn web_view_new() -> u64 = "gr_web_view_new"
     fn web_view_set_security(v: u64, allow_js: i32, allow_local_files: i32) = "gr_web_view_set_security"
@@ -177,4 +186,22 @@ pub fn label_set_text_s(lbl: u64, text: str) needs { Shim } {
 pub fn buffer_replace_range_s(buf: u64, start: i32, end: i32, text: str) -> i32 needs { Shim } {
     let b = std.bytes.of_str(text)
     Shim.buffer_replace_range(buf, start, end, b.view_of())
+}
+
+pub fn buffer_apply_tag_s(buf: u64, tag: str, start: i32, end: i32) needs { Shim } {
+    let b = std.bytes.of_str(tag)
+    Shim.buffer_apply_tag(buf, b.view_of(), start, end)
+}
+pub fn buffer_clear_markup_s(buf: u64) needs { Shim } {
+    Shim.buffer_clear_markup(buf)
+}
+pub fn buffer_clear_search_s(buf: u64) needs { Shim } {
+    Shim.buffer_clear_search(buf)
+}
+pub fn buffer_dim_outside_s(buf: u64, start: i32, end: i32, active: i32) needs { Shim } {
+    Shim.buffer_dim_outside(buf, start, end, active)
+}
+pub fn entry_set_text_s(e: u64, text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.entry_set_text(e, b.view_of())
 }

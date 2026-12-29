@@ -35,7 +35,7 @@ pub fn html_escape(s: str) -> str {
         else { out.push_byte(c) }
         i += 1u64
     }
-    out.to_str() ?? s
+    out.to_str() ?? s.clone()
 }
 
 pub fn wrap_preview_html(body: str, css: str) -> str {
@@ -47,7 +47,7 @@ pub fn leaf(path: str) -> str {
     path[slash + 1u64..path.len()].clone()
 }
 
+/// Backwards-compatible entry point: safe fallback Markdown conversion.
 pub fn preview_html(text: str) -> str {
-    let escaped = html_escape(text)
-    wrap_preview_html("<pre>${escaped}</pre>", "pre{background:#f6f6f6;padding:1rem;border-radius:6px}")
+    preview_page(markdown_to_html(text), false)
 }

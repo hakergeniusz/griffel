@@ -1,0 +1,152 @@
+/// Focus Mode and Hemingway Mode decisions
+/// (`03-behavior/04-focus-and-hemingway.md`).
+namespace griffel
+
+pub fn is_sentence_terminator(c: u32) -> bool {
+    c == 46u32 || c == 63u32 || c == 33u32 || c == 0x2026u32
+}
+
+fn is_space_cp(c: u32) -> bool {
+    if c == 32u32 || c == 9u32 || c == 10u32 || c == 13u32 || c == 11u32 || c == 12u32 {
+        return true
+    }
+    c == 0x85u32 || c == 0xA0u32
+        || (c >= 0x2000u32 && c <= 0x200Au32)
+        || c == 0x2028u32 || c == 0x2029u32
+        || c == 0x202Fu32 || c == 0x205Fu32 || c == 0x3000u32
+}
+
+/// Sentence spans in char offsets. A sentence ends after a run of
+/// sentence-ending punctuation followed by whitespace or the end of text;
+/// the following whitespace belongs to the ending sentence.
+pub fn sentence_segments(text: str) -> Vec<(u64, u64)> {
+    let chars: Vec<u32> = []
+    for w: u32 in text.chars() { chars.push(w) }
+    let len = chars.len()
+    let segments: Vec<(u64, u64)> = []
+    if len == 0u64 {
+        segments.push((0u64, 0u64))
+        return segments
+    }
+    let start = 0u64
+    let i = 0u64
+    while i < len {
+        if is_sentence_terminator(chars[i]) {
+            let j = i
+            while j < len && is_sentence_terminator(chars[j]) { j += 1u64 }
+            let k = j
+            while k < len && is_space_cp(chars[k]) { k += 1u64 }
+            if k >= len { break }
+            segments.push((start, k))
+            start = k
+            i = k
+        } else {
+            i += 1u64
+        }
+    }
+    segments.push((start, len))
+    segments
+}
+
+/// Char-offset bounds of the sentence containing `cursor`.
+pub fn sentence_bounds(text: str, cursor: u64) -> (u64, u64) {
+    let len = std.text.char_count(text)
+    if len == 0u64 { return (0u64, 0u64) }
+    let c = if cursor >= len { len - 1u64 } else { cursor }
+    for seg in sentence_segments(text) {
+        let (s, e) = seg
+        if s <= c && c < e { return (s, e) }
+    }
+    (0u64, len)
+}
+
+/// Whether Focus Mode should dim text at all: an empty document has no
+/// outside text to dim.
+pub fn focus_dim_needed(text: str) -> bool {
+    !text.is_empty()
+}
+
+/// Hemingway blocked-attempt feedback state machine:
+/// `(show_toast, shown, burst, burst_start_ms)`.
+///
+/// The toast is shown at most for the first 3 blocked attempts; when the
+/// user keeps hitting the wall (4 blocked attempts within ~60 s) the
+/// counter resets to zero so a fresh reminder appears.
+pub fn hemingway_blocked(shown: u64, burst: u64, burst_start_ms: u64, now_ms: u64) -> (bool, u64, u64, u64) {
+    let total_shown = shown
+    let count = burst
+    let start = burst_start_ms
+    if count == 0u64 { start = now_ms }
+    count += 1u64
+    if count >= 4u64 && now_ms >= start && now_ms - start <= 60000u64 {
+        total_shown = 0u64
+        count = 0u64
+        start = 0u64
+    }
+    let show = total_shown < 3u64
+    if show { total_shown += 1u64 }
+    (show, total_shown, count, start)
+}
+
+// ---- Tests ---------------------------------------------------------------
+
+test "focus_sentence_bounds_basic" {
+    let text = "One. Two! Three?"
+    assert sentence_bounds(text, 7u64) == (5u64, 10u64)
+    assert sentence_bounds(text, 0u64) == (0u64, 5u64)
+    assert sentence_bounds(text, 15u64) == (10u64, 16u64)
+    assert sentence_bounds("", 0u64) == (0u64, 0u64)
+    assert sentence_bounds("Hi.", 100u64) == (0u64, 3u64)
+}
+
+test "focus_sentence_bounds_gaps_and_runs" {
+    let text = "One. Two!"
+    assert sentence_bounds(text, 4u64) == (0u64, 5u64)
+    assert sentence_bounds(text, 3u64) == (0u64, 5u64)
+    assert sentence_bounds(text, 2u64) == (0u64, 5u64)
+    let runs = "Really?! Yes..."
+    assert sentence_bounds(runs, 2u64) == (0u64, 9u64)
+    assert sentence_bounds(runs, 11u64) == (9u64, 15u64)
+    let none = "just some text"
+    assert sentence_bounds(none, 5u64) == (0u64, 14u64)
+}
+
+test "focus_sentence_bounds_newlines" {
+    let text = "One.\nTwo."
+    assert sentence_bounds(text, 6u64) == (5u64, 9u64)
+    assert sentence_bounds(text, 4u64) == (0u64, 5u64)
+    let multi = "First sentence here.\nAnd another one!\nThird"
+    assert sentence_bounds(multi, 10u64) == (0u64, 21u64)
+    assert sentence_bounds(multi, 30u64) == (21u64, 38u64)
+    assert sentence_bounds(multi, 40u64) == (38u64, 43u64)
+}
+
+test "focus_sentence_bounds_unicode_char_offsets" {
+    // "Zażółć. Dalej!" - multi-byte letters still count as single chars.
+    let text = "Zażółć. Dalej!"
+    assert sentence_bounds(text, 0u64) == (0u64, 8u64)
+    assert sentence_bounds(text, 9u64) == (8u64, 14u64)
+    assert focus_dim_needed(text)
+    assert !focus_dim_needed("")
+}
+
+test "hemingway_feedback_frequency" {
+    // First three blocked attempts show the toast.
+    let r1 = hemingway_blocked(0u64, 0u64, 0u64, 1000u64)
+    assert r1.0
+    let r2 = hemingway_blocked(r1.1, r1.2, r1.3, 2000u64)
+    assert r2.0
+    let r3 = hemingway_blocked(r2.1, r2.2, r2.3, 3000u64)
+    assert r3.0
+    assert r3.1 == 3u64
+    // Spread out beyond the burst window: the fourth attempt is silent.
+    let r4 = hemingway_blocked(r3.1, r3.2, r3.3, 100000u64)
+    assert !r4.0
+    // Four attempts in a minute reset the counter and remind again.
+    let a = hemingway_blocked(0u64, 0u64, 0u64, 0u64)
+    let b = hemingway_blocked(a.1, a.2, a.3, 100u64)
+    let c = hemingway_blocked(b.1, b.2, b.3, 200u64)
+    let d = hemingway_blocked(c.1, c.2, c.3, 300u64)
+    assert d.0
+    assert d.1 == 1u64
+}

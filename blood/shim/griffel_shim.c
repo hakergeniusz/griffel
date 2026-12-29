@@ -55,6 +55,11 @@ typedef struct _AdwToastOverlay AdwToastOverlay;
 typedef struct _AdwToast AdwToast;
 typedef struct _AdwStyleManager AdwStyleManager;
 typedef struct _GtkFileDialog GtkFileDialog;
+typedef struct _GtkTextTag GtkTextTag;
+typedef struct _GtkTextMark GtkTextMark;
+typedef struct _GtkTextView GtkTextView;
+typedef struct _GtkEventController GtkEventController;
+typedef struct _GtkEventControllerKey GtkEventControllerKey;
 
 extern void blood_gobj_push_event(uint32_t kind, uint32_t slot, int64_t a, int64_t b,
                                   const char *text_ptr, size_t text_len);
@@ -225,6 +230,19 @@ extern void gtk_text_buffer_apply_tag_by_name(GtkTextBuffer *buf, const char *na
 extern void gtk_text_buffer_get_iter_at_offset(GtkTextBuffer *buf, GtkTextIter *iter, int offset);
 extern void gtk_text_buffer_get_bounds(GtkTextBuffer *buf, GtkTextIter *start, GtkTextIter *end);
 extern gboolean gtk_text_buffer_get_selection_bounds(GtkTextBuffer *buf, GtkTextIter *start, GtkTextIter *end);
+extern GtkTextMark *gtk_text_buffer_get_insert(GtkTextBuffer *buffer);
+extern void gtk_text_buffer_get_iter_at_mark(GtkTextBuffer *buf, GtkTextIter *iter, GtkTextMark *mark);
+extern GtkTextTag *gtk_text_tag_table_lookup(GtkTextTagTable *table, const char *name);
+extern int gtk_text_tag_table_get_size(GtkTextTagTable *table);
+extern void gtk_text_tag_set_priority(GtkTextTag *tag, int priority);
+extern GtkTextBuffer *gtk_text_view_get_buffer(GtkTextView *text_view);
+extern GtkEventController *gtk_event_controller_key_new(void);
+extern void gtk_widget_add_controller(GtkWidget *widget, GtkEventController *controller);
+extern void gtk_event_controller_set_propagation_phase(GtkEventController *controller, int phase);
+extern void g_object_set_data(gpointer obj, const char *key, gpointer data);
+extern int gtk_widget_get_margin_start(GtkWidget *widget);
+extern int64_t g_get_monotonic_time(void);
+extern unsigned int g_timeout_add(unsigned int interval, gboolean (*func)(gpointer), gpointer data);
 extern void gtk_text_buffer_select_range(GtkTextBuffer *buf, const GtkTextIter *start, const GtkTextIter *end);
 extern void gtk_text_buffer_place_cursor(GtkTextBuffer *buf, const GtkTextIter *where);
 extern void gtk_text_buffer_insert(GtkTextBuffer *buf, GtkTextIter *iter, const char *text, int len);
@@ -289,15 +307,24 @@ enum {
     GR_SLOT_APP_ACTIVATE = 1u,
     GR_SLOT_WIN_CLOSE = 2u,
     GR_SLOT_BUFFER = 10u,
-    GR_SLOT_CURSOR = 11u,
     GR_SLOT_KEY = 12u,
+    GR_SLOT_CURSOR = 11u,
     GR_SLOT_ENTRY_CHANGED = 13u,
     GR_SLOT_ENTRY_ACTIVATE = 14u,
     GR_SLOT_ACTION = 30u,
     GR_SLOT_FILE_OPEN = 40u,
     GR_SLOT_FILE_SAVE = 41u,
     GR_SLOT_FILE_SAVE_AS = 42u,
+    GR_SLOT_SEARCH_ENTRY = 20u,
+    GR_SLOT_REPLACE_ENTRY = 21u,
+    GR_SLOT_SEARCH_ACTIVATE = 22u,
 };
+
+static gboolean gr_view_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
+                               unsigned int keycode, unsigned int state, gpointer data);
+static gboolean gr_window_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
+                                 unsigned int keycode, unsigned int state, gpointer data);
+static void gr_install_key_controller(GtkWidget *view);
 
 static char *gr_str(const uint8_t *ptr, size_t len) {
     char *s = (char *)malloc(len + 1u);
@@ -357,11 +384,6 @@ static void gr_buffer_changed_cb(GtkTextBuffer *buf, gpointer data) {
 static void gr_buffer_cursor_cb(GtkTextBuffer *buf, gpointer data) {
     (void)buf; (void)data;
     gr_emit(GR_EV_VALUE_CHANGED, GR_SLOT_CURSOR, 0, 0, NULL);
-}
-
-static gboolean gr_view_key_cb(GtkWidget *widget, gpointer event, gpointer data) {
-    (void)widget; (void)event; (void)data;
-    return 0;
 }
 
 static void gr_entry_changed_cb(GtkWidget *entry, gpointer data) {
@@ -433,6 +455,12 @@ uint64_t gr_window_new(uint64_t app) {
     GtkWidget *win = gtk_application_window_new((GtkApplication *)(uintptr_t)app);
     if (!win) return 0u;
     g_signal_connect_data(win, "close-request", (GCallback)gr_win_close_cb, NULL, NULL, 0);
+    GtkEventController *kctrl = gtk_event_controller_key_new();
+    if (kctrl) {
+        g_signal_connect_data(kctrl, "key-pressed", (GCallback)gr_window_key_cb, NULL, NULL, 0);
+        gtk_event_controller_set_propagation_phase(kctrl, 1 /* GTK_PHASE_CAPTURE */);
+        gtk_widget_add_controller(win, kctrl);
+    }
     return (uint64_t)(uintptr_t)win;
 }
 
@@ -795,12 +823,108 @@ void gr_toast(uint64_t ov, const uint8_t *p, size_t n, uint32_t timeout_ms) {
 
 /* ---------------- Source editor ---------------- */
 
+static gboolean gr_emit_ctrl_shortcut(unsigned int keyval, unsigned int state) {
+    if ((state & 8u) != 0 || (state & 4u) == 0) return 0;
+    unsigned int lower = keyval;
+    if (lower >= 'A' && lower <= 'Z') lower += 32u;
+    int64_t action = 0;
+    if (lower == 'f') action = 10;
+    else if (lower == 'h') action = 11;
+    else if (lower == 'p') action = 12;
+    else if (lower == 'd') action = 13;
+    else if (lower == 't') action = 14;
+    else if (lower == 's') action = 15;
+    else if (lower == 'o') action = 16;
+    if (action == 0) return 0;
+    gr_emit(GR_EV_PRESS, GR_SLOT_KEY, action, (int64_t)keyval, NULL);
+    return 1;
+}
+
+static gboolean gr_view_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
+                               unsigned int keycode, unsigned int state, gpointer data) {
+    (void)ctrl; (void)keycode;
+    GtkWidget *view = (GtkWidget *)(uintptr_t)data;
+    if (!view) return 0;
+    gboolean hemingway = g_object_get_data((gpointer)view, "gr-hemingway") != NULL;
+    gboolean ctrl_down = (state & 4u) != 0;
+    gboolean shift_down = (state & 1u) != 0;
+    gboolean alt_down = (state & 8u) != 0;
+    GtkTextBuffer *buf = gtk_text_view_get_buffer((GtkTextView *)(uintptr_t)view);
+    GtkTextIter s, e;
+    gboolean has_sel = buf ? gtk_text_buffer_get_selection_bounds(buf, &s, &e) : 0;
+    if (hemingway) {
+        gboolean blocked = 0;
+        if (keyval == 0xff08u || keyval == 0xffffu) blocked = 1;
+        else if (keyval == 0xff09u && shift_down) blocked = 1;
+        else if (has_sel) {
+            if (ctrl_down && (keyval == 'v' || keyval == 'V' || keyval == 'x' || keyval == 'X')) {
+                blocked = 1;
+            } else if (!ctrl_down && !alt_down && keyval >= 0x20u && keyval != 0x7fu) {
+                if (keyval < 0x100u || keyval == 0xff0du || keyval == 0xff8du || keyval == 0xff09u) {
+                    blocked = 1;
+                }
+            }
+        }
+        if (blocked) {
+            gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 1, (int64_t)keyval, NULL);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static gboolean gr_window_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
+                                 unsigned int keycode, unsigned int state, gpointer data) {
+    (void)ctrl; (void)keycode; (void)data;
+    if (gr_emit_ctrl_shortcut(keyval, state)) return 1;
+    if (keyval == 0xff1bu) {
+        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 2, (int64_t)keyval, NULL);
+        return 0;
+    }
+    return 0;
+}
+
+static void gr_install_key_controller(GtkWidget *view) {
+    if (!view) return;
+    GtkEventController *ctrl = gtk_event_controller_key_new();
+    if (!ctrl) return;
+    g_signal_connect_data(ctrl, "key-pressed", (GCallback)gr_view_key_cb, view, NULL, 0);
+    gtk_event_controller_set_propagation_phase(ctrl, 1 /* GTK_PHASE_CAPTURE */);
+    gtk_widget_add_controller(view, ctrl);
+}
+
 uint64_t gr_source_buffer_new(void) {
     GtkSourceBuffer *buf = gtk_source_buffer_new(NULL);
     if (!buf) return 0u;
-    gtk_text_buffer_create_tag((GtkTextBuffer *)buf, "gr-dim", "foreground", "#777777", NULL);
-    gtk_source_buffer_set_language(buf, gtk_source_language_manager_get_language(
-        gtk_source_language_manager_get_default(), "markdown"));
+    GtkTextBuffer *tb = (GtkTextBuffer *)buf;
+    gtk_text_buffer_create_tag(tb, "gr-dim", "foreground", "#777777", NULL);
+    gtk_text_buffer_create_tag(tb, "gr-search", "background", "#ffe58a", "foreground", "#000000", NULL);
+    gtk_text_buffer_create_tag(tb, "md-bold", "weight", 700, NULL);
+    gtk_text_buffer_create_tag(tb, "md-italic", "style", 2, NULL);
+    gtk_text_buffer_create_tag(tb, "md-strike", "strikethrough", 1, NULL);
+    gtk_text_buffer_create_tag(tb, "md-code", "background", "#ececec", "foreground", "#8a1c1c", NULL);
+    gtk_text_buffer_create_tag(tb, "md-link-label", "foreground", "#1a5fb4", "underline", 1, NULL);
+    gtk_text_buffer_create_tag(tb, "md-dim", "foreground", "#777777", "style", 2, NULL);
+    gtk_text_buffer_create_tag(tb, "md-rule", "justification", 2, NULL);
+    gtk_text_buffer_create_tag(tb, "md-heading", "weight", 700, NULL);
+    gtk_text_buffer_create_tag(tb, "md-quote", "foreground", "#666666", NULL);
+    gtk_text_buffer_create_tag(tb, "md-fence", "background", "#f4f4f4", NULL);
+    gtk_text_buffer_create_tag(tb, "md-code-str", "foreground", "#0a7d00", NULL);
+    gtk_text_buffer_create_tag(tb, "md-code-num", "foreground", "#a15000", NULL);
+    gtk_text_buffer_create_tag(tb, "md-code-comment", "foreground", "#777777", "style", 2, NULL);
+    gtk_text_buffer_create_tag(tb, "md-code-keyword", "foreground", "#a626a4", "weight", 700, NULL);
+    GtkTextTagTable *table = gtk_text_buffer_get_tag_table(tb);
+    if (table) {
+        int size = gtk_text_tag_table_get_size(table);
+        GtkTextTag *search = gtk_text_tag_table_lookup(table, "gr-search");
+        if (search && size >= 2) gtk_text_tag_set_priority(search, size - 2);
+        GtkTextTag *dim = gtk_text_tag_table_lookup(table, "gr-dim");
+        if (dim && size >= 1) gtk_text_tag_set_priority(dim, size - 1);
+    }
+    /* No GtkSourceView language: in-place markup highlighting below is the
+       only Markdown styling, matching the Rust app and avoiding conflicting
+       syntax tags. */
+    gtk_source_buffer_set_language(buf, NULL);
     GtkSourceStyleScheme *scheme = gtk_source_style_scheme_manager_get_scheme(
         gtk_source_style_scheme_manager_get_default(), "Adwaita");
     if (scheme) gtk_source_buffer_set_style_scheme(buf, scheme);
@@ -822,6 +946,7 @@ uint64_t gr_source_view_new(uint64_t buf) {
     gtk_text_view_set_wrap_mode(view, 0);
     gtk_text_view_set_pixels_above_lines(view, 4);
     gtk_text_view_set_pixels_below_lines(view, 4);
+    gr_install_key_controller(view);
     return (uint64_t)(uintptr_t)view;
 }
 
@@ -885,25 +1010,29 @@ int32_t gr_buffer_get_char_count(uint64_t buf) {
 int32_t gr_buffer_get_line_count(uint64_t buf) {
     return buf ? gtk_text_buffer_get_line_count((GtkTextBuffer *)(uintptr_t)buf) : 0;
 }
+static int32_t gr_cursor_offset(GtkTextBuffer *b) {
+    if (!b) return 0;
+    GtkTextIter it;
+    GtkTextMark *ins = gtk_text_buffer_get_insert(b);
+    gtk_text_buffer_get_iter_at_mark(b, &it, ins);
+    return gtk_text_iter_get_offset(&it);
+}
 int32_t gr_buffer_get_cursor(uint64_t buf) {
     if (!buf) return 0;
-    GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
-    GtkTextIter it;
-    gtk_text_buffer_get_selection_bounds(b, &it, NULL);
-    return gtk_text_iter_get_offset(&it);
+    return gr_cursor_offset((GtkTextBuffer *)(uintptr_t)buf);
 }
 int32_t gr_buffer_get_selection_start(uint64_t buf) {
     if (!buf) return 0;
     GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
     GtkTextIter s, e;
-    gtk_text_buffer_get_selection_bounds(b, &s, &e);
+    if (!gtk_text_buffer_get_selection_bounds(b, &s, &e)) return gr_cursor_offset(b);
     return gtk_text_iter_get_offset(&s);
 }
 int32_t gr_buffer_get_selection_end(uint64_t buf) {
     if (!buf) return 0;
     GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
     GtkTextIter s, e;
-    gtk_text_buffer_get_selection_bounds(b, &s, &e);
+    if (!gtk_text_buffer_get_selection_bounds(b, &s, &e)) return gr_cursor_offset(b);
     return gtk_text_iter_get_offset(&e);
 }
 int32_t gr_buffer_has_selection(uint64_t buf) {
@@ -945,14 +1074,16 @@ int32_t gr_buffer_get_line_at_cursor(uint64_t buf) {
     if (!buf) return 0;
     GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
     GtkTextIter it;
-    gtk_text_buffer_get_selection_bounds(b, &it, NULL);
+    GtkTextMark *ins = gtk_text_buffer_get_insert(b);
+    gtk_text_buffer_get_iter_at_mark(b, &it, ins);
     return gtk_text_iter_get_line(&it);
 }
 int32_t gr_buffer_get_column_at_cursor(uint64_t buf) {
     if (!buf) return 0;
     GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
     GtkTextIter it;
-    gtk_text_buffer_get_selection_bounds(b, &it, NULL);
+    GtkTextMark *ins = gtk_text_buffer_get_insert(b);
+    gtk_text_buffer_get_iter_at_mark(b, &it, ins);
     return gtk_text_iter_get_line_offset(&it);
 }
 size_t gr_buffer_get_line_text(uint64_t buf, int32_t line, uint8_t *out, size_t cap) {
@@ -974,6 +1105,96 @@ int32_t gr_buffer_undo(uint64_t buf) {
 int32_t gr_buffer_redo(uint64_t buf) {
     return (buf && gtk_text_buffer_redo((GtkTextBuffer *)(uintptr_t)buf)) ? 1 : 0;
 }
+void gr_buffer_begin_user_action(uint64_t buf) {
+    if (buf) gtk_text_buffer_begin_user_action((GtkTextBuffer *)(uintptr_t)buf);
+}
+void gr_buffer_end_user_action(uint64_t buf) {
+    if (buf) gtk_text_buffer_end_user_action((GtkTextBuffer *)(uintptr_t)buf);
+}
+void gr_buffer_apply_tag_range(uint64_t buf, const uint8_t *tag, size_t n,
+                               int32_t start, int32_t end) {
+    if (!buf || end <= start) return;
+    char *name = gr_str(tag, n);
+    if (!name) return;
+    GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
+    GtkTextIter s, e;
+    gtk_text_buffer_get_iter_at_offset(b, &s, start);
+    gtk_text_buffer_get_iter_at_offset(b, &e, end);
+    gtk_text_buffer_apply_tag_by_name(b, name, &s, &e);
+    free(name);
+}
+static void gr_remove_tags_named(uint64_t buf, const char *const *names, size_t count) {
+    if (!buf) return;
+    GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
+    GtkTextIter s, e;
+    gtk_text_buffer_get_bounds(b, &s, &e);
+    for (size_t i = 0; i < count; i++) {
+        gtk_text_buffer_remove_tag_by_name(b, names[i], &s, &e);
+    }
+}
+void gr_buffer_clear_markup(uint64_t buf) {
+    static const char *const names[] = {
+        "md-bold", "md-italic", "md-strike", "md-code", "md-link-label",
+        "md-dim", "md-rule", "md-heading", "md-quote", "md-fence",
+        "md-code-str", "md-code-num", "md-code-comment", "md-code-keyword"
+    };
+    gr_remove_tags_named(buf, names, sizeof(names) / sizeof(names[0]));
+}
+void gr_buffer_clear_search(uint64_t buf) {
+    static const char *const names[] = { "gr-search" };
+    gr_remove_tags_named(buf, names, 1);
+}
+void gr_buffer_dim_outside(uint64_t buf, int32_t start, int32_t end, int32_t active) {
+    if (!buf) return;
+    static const char *const names[] = { "gr-dim" };
+    gr_remove_tags_named(buf, names, 1);
+    if (!active) return;
+    GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
+    int total = gtk_text_buffer_get_char_count(b);
+    if (start > 0 && total > 0) {
+        int hi = start > total ? total : start;
+        GtkTextIter s, e;
+        gtk_text_buffer_get_iter_at_offset(b, &s, 0);
+        gtk_text_buffer_get_iter_at_offset(b, &e, hi);
+        gtk_text_buffer_apply_tag_by_name(b, "gr-dim", &s, &e);
+    }
+    if (end < total) {
+        int lo = end < 0 ? 0 : end;
+        GtkTextIter s, e;
+        gtk_text_buffer_get_iter_at_offset(b, &s, lo);
+        gtk_text_buffer_get_iter_at_offset(b, &e, total);
+        gtk_text_buffer_apply_tag_by_name(b, "gr-dim", &s, &e);
+    }
+}
+void gr_source_view_set_hemingway(uint64_t view, int32_t enabled) {
+    if (!view) return;
+    g_object_set_data((gpointer)(uintptr_t)view, "gr-hemingway",
+                      enabled ? (gpointer)(uintptr_t)view : NULL);
+}
+typedef struct { GtkWidget *w; int base; int step; } GrShake;
+static gboolean gr_shake_tick(gpointer data) {
+    GrShake *s = (GrShake *)data;
+    static const int offsets[5] = { 5, 0, 5, 0, 0 };
+    if (!s) return 0;
+    if (s->step >= 5) {
+        gtk_widget_set_margin_start(s->w, s->base);
+        free(s);
+        return 0;
+    }
+    gtk_widget_set_margin_start(s->w, s->base + offsets[s->step]);
+    s->step++;
+    return 1;
+}
+void gr_widget_shake(uint64_t widget) {
+    if (!widget) return;
+    GtkWidget *w = (GtkWidget *)(uintptr_t)widget;
+    GrShake *s = (GrShake *)malloc(sizeof(GrShake));
+    if (!s) return;
+    s->w = w;
+    s->base = gtk_widget_get_margin_start(w);
+    s->step = 0;
+    g_timeout_add(30u, gr_shake_tick, s);
+}
 void gr_buffer_dim_range(uint64_t buf, int32_t start, int32_t end, int32_t dim) {
     if (!buf) return;
     GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
@@ -991,7 +1212,8 @@ void gr_view_scroll_to_cursor(uint64_t view, uint64_t buf) {
     if (!view || !buf) return;
     GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
     GtkTextIter it;
-    gtk_text_buffer_get_selection_bounds(b, &it, NULL);
+    GtkTextMark *ins = gtk_text_buffer_get_insert(b);
+    gtk_text_buffer_get_iter_at_mark(b, &it, ins);
     gtk_text_view_scroll_to_iter((GtkWidget *)(uintptr_t)view, &it, 0.08, 1, 0.5, 0.5);
 }
 
@@ -1126,4 +1348,8 @@ void gr_file_dialog(uint64_t win, int32_t mode, const uint8_t *title, size_t tn,
         gtk_file_dialog_save(dlg, win ? (GtkWindow *)(uintptr_t)win : NULL, NULL,
                              (GAsyncReadyCallback)gr_file_cb, (gpointer)(uintptr_t)slot);
     }
+}
+
+uint64_t gr_monotonic_ms(void) {
+    return (uint64_t)(g_get_monotonic_time() / 1000);
 }

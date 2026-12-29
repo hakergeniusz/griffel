@@ -1,0 +1,206 @@
+/// Autosave snapshots and crash recovery (`03-behavior/06-files.md` §5).
+/// Snapshots live under `$XDG_STATE_HOME/griffel/snapshots/session.md`
+/// (or `~/.local/state/...`); the original document path is kept in a
+/// `.orig` companion file so recovery can re-associate the backing file.
+namespace griffel
+
+@derive(Eq, Show)
+pub struct RecoveryData {
+    pub text: str = ""
+    pub original: str = ""
+}
+
+fn home_state_base(home: Option<str>) -> str {
+    match home {
+        .Some(h) => {
+            if h.is_empty() { "/tmp/griffel-state" }
+            else { std.path.join(h, ".local/state") }
+        }
+        .None => "/tmp/griffel-state",
+    }
+}
+
+pub fn state_base_from(xdg_state_home: Option<str>, home: Option<str>) -> str {
+    match xdg_state_home {
+        .Some(v) => {
+            if v.is_empty() { home_state_base(home) } else { v.clone() }
+        }
+        .None => home_state_base(home),
+    }
+}
+
+pub fn snapshot_dir_in(base: str) -> str {
+    std.path.join(std.path.join(base, "griffel"), "snapshots")
+}
+
+pub fn snapshot_path_in(base: str) -> str {
+    std.path.join(snapshot_dir_in(base), "session.md")
+}
+
+pub fn companion_path(snapshot: str) -> str {
+    "${snapshot}.orig"
+}
+
+/// First non-empty line, trimmed and clipped to 80 characters.
+pub fn first_line_preview(text: str) -> str {
+    for line in text.split("\n") {
+        let t = line.trim()
+        if !t.is_empty() {
+            let i = 0u64
+            let count = 0u64
+            while i < t.len() && count < 80u64 {
+                let d = std.text.decode_char_bounded(t, i, t.len())
+                i += d.len
+                count += 1u64
+            }
+            return t[0u64..i].clone()
+        }
+    }
+    ""
+}
+
+pub fn snapshot_dir_host() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_STATE_HOME")
+    let home = std.sys.Env.var("HOME")
+    snapshot_dir_in(state_base_from(xdg, home))
+}
+
+fn remove_if_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        if std.sys.Fs.exists(path)? {
+            std.sys.Fs.remove(path)?
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn ensure_snapshot_dir_in(base: str) -> str needs { std.sys.Fs } {
+    let dir = snapshot_dir_in(base)
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    dir
+}
+
+/// Write a snapshot under `base`. Empty content is never snapshotted.
+/// Returns `false` when the write failed or nothing was written.
+pub fn write_snapshot_in(base: str, text: str, original: str) -> bool needs { std.sys.Fs } {
+    if text.trim().is_empty() { return false }
+    let _ = ensure_snapshot_dir_in(base)
+    let path = snapshot_path_in(base)
+    let snap_bytes = std.bytes.of_str(text)
+    let wrote = try {
+        std.sys.Fs.write_atomic(path, snap_bytes.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !wrote { return false }
+    let comp = companion_path(path)
+    if original.is_empty() {
+        let _ = remove_if_exists(comp)
+    } else {
+        let orig_bytes = std.bytes.of_str(original)
+        let _ = try {
+            std.sys.Fs.write_atomic(comp, orig_bytes.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+    true
+}
+
+pub fn write_snapshot_host(text: str, original: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_STATE_HOME")
+    let home = std.sys.Env.var("HOME")
+    write_snapshot_in(state_base_from(xdg, home), text, original)
+}
+
+pub fn load_snapshot_in(base: str) -> Option<RecoveryData> needs { std.sys.Fs } {
+    let path = snapshot_path_in(base)
+    let present = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !present { return .None }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { return .None }
+        std.Malformed { .. } => { return .None }
+    }
+    if text.trim().is_empty() { return .None }
+    let comp = companion_path(path)
+    let original = try { std.sys.Fs.read_text(comp)? } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    .Some(RecoveryData { text, original: original.trim().clone() })
+}
+
+pub fn load_snapshot_host() -> Option<RecoveryData> needs { std.sys.Fs, std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_STATE_HOME")
+    let home = std.sys.Env.var("HOME")
+    load_snapshot_in(state_base_from(xdg, home))
+}
+
+pub fn delete_snapshot_in(base: str) needs { std.sys.Fs } {
+    let path = snapshot_path_in(base)
+    let _ = remove_if_exists(path)
+    let _ = remove_if_exists(companion_path(path))
+}
+
+pub fn delete_snapshot_host() needs { std.sys.Fs, std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_STATE_HOME")
+    let home = std.sys.Env.var("HOME")
+    delete_snapshot_in(state_base_from(xdg, home))
+}
+
+// ---- Tests ---------------------------------------------------------------
+
+test "recovery_paths_and_preview" {
+    assert snapshot_dir_in("/base") == "/base/griffel/snapshots"
+    assert snapshot_path_in("/base") == "/base/griffel/snapshots/session.md"
+    assert companion_path("/base/session.md") == "/base/session.md.orig"
+    assert state_base_from(.Some("/xdg"), .Some("/home/u")) == "/xdg"
+    assert state_base_from(.None, .Some("/home/u")) == "/home/u/.local/state"
+    assert state_base_from(.Some(""), .Some("/home/u")) == "/home/u/.local/state"
+    assert first_line_preview("\n\n  Hello world  \nsecond") == "Hello world"
+    assert first_line_preview("   \n\t") == ""
+    let long = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz"
+    let preview = first_line_preview(long)
+    assert std.text.char_count(preview) == 80u64
+}
+
+test "recovery_roundtrip" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("griffel-recovery-")?
+        defer td.close_quiet()
+        let base = td.path()
+        assert write_snapshot_in(base, "# Unsaved\nbody", "/home/u/doc.md")
+        match load_snapshot_in(base) {
+            .Some(r) => {
+                assert r.text == "# Unsaved\nbody"
+                assert r.original == "/home/u/doc.md"
+            }
+            .None => assert false
+        }
+        // Recommit without an original path removes the stale companion.
+        assert write_snapshot_in(base, "new text", "")
+        match load_snapshot_in(base) {
+            .Some(r) => {
+                assert r.text == "new text"
+                assert r.original == ""
+            }
+            .None => assert false
+        }
+        delete_snapshot_in(base)
+        assert load_snapshot_in(base) is .None
+        // Empty content is never snapshotted.
+        assert !write_snapshot_in(base, "   \n", "/home/u/doc.md")
+        assert load_snapshot_in(base) is .None
+    }
+}
