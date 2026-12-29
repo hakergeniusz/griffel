@@ -19,9 +19,7 @@ optdepends=('pandoc: live preview and export'
 makedepends=('cargo')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz")
-# Refresh with `updpkgsums` once the v51.0.0-rc.3 tag exists; the checksum
-# below still belongs to the rc.2 tarball.
-sha256sums=('aa0865ae690ea571ceecdeb35fe939f309987b5cf445bca40ae957e97f9d71b6')
+sha256sums=('03e9d1b7b31282ddf404683dc49290e45fd289b6fa704e353bb7987fd0e71257')
 
 prepare() {
   cd "$pkgname-51.0.0-rc.3"
