@@ -89,4 +89,4 @@ for the full policy.
 
 ## License
 
-MIT — see `LICENSE`.
+The Blood rewrite fork under `blood/` is licensed under **MITNC-1.0 (MIT + NO CLAUDE)** — see `LICENSE`. The original Griffel code and `blood-gtk` remain under the MIT License; their notices are preserved in `NOTICE` and `LICENSES/`.

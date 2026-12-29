@@ -1,0 +1,158 @@
+/// Controlled form inputs, typed options structs (`Range`, `AlertOptions`, `InfoOptions`),
+/// `combo_row` string slices, and `on_file_result` (`Chosen` / `Cancelled` / `Failed`).
+namespace skill_form
+
+@derive(Eq, Show)
+pub enum Msg {
+    SetHost { text: str }
+    SetPort { val: f64 }
+    SetMode { index: u32 }
+    SetReadOnly { on: bool }
+    AskExport
+    FileDone { res: adw.app.FileResult }
+    AskReset
+    ConfirmReset
+}
+
+pub struct State {
+    pub host: str = "localhost"
+    pub port: f64 = 8080.0
+    pub mode: u32 = 0u32
+    pub read_only: bool = false
+    pub last_export: str = "None"
+    pub last_error: str = ""
+}
+
+pub fn draw(s: State, mut v: adw.app.View<Msg>) {
+    let modes: [str; 3] = ["Local", "Staging", "Production"]
+    v.on_file_result("export", { r => .FileDone { res: r.clone() } })
+
+    v.toolbar_view("tv", "Connection Settings", "Controlled validation recipe") { mut v =>
+        v.prefs_page("prefs") { mut v =>
+            v.prefs_group("grp", "Endpoint", "Invalid edits are rejected and reconciled back") { mut v =>
+                v.switch_row("ro_sw", "Lock Form", "Reject edits while enabled", s.read_only, { b =>
+                    .SetReadOnly { on: b }
+                })
+                v.entry_row("host_ent", "Hostname (no spaces)", s.host, { t =>
+                    .SetHost { text: t.clone() }
+                })
+                v.spin_row(
+                    "port_spin",
+                    "Port",
+                    "1024 - 65535",
+                    s.port,
+                    adw.app.Range { min: 1024.0, max: 65535.0, step: 1.0 },
+                    { val => .SetPort { val } },
+                )
+                v.combo_row("mode_cmb", "Environment", "", modes[..], s.mode, { i =>
+                    .SetMode { index: i }
+                })
+                v.info_row("exp_info", adw.app.InfoOptions {
+                    title: "Last Export",
+                    subtitle: s.last_error.clone(),
+                    value: s.last_export.clone(),
+                })
+                v.action_row("act_export", "Export Config...", "Save JSON snapshot", .AskExport)
+                v.action_row("act_reset", "Reset Defaults...", "Prompts for confirmation", .AskReset)
+            }
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: adw.app.Cmds<Msg>) {
+    match move msg {
+        .SetReadOnly { on } => s.read_only = on
+        .SetHost { text } => {
+            if !s.read_only && !text.is_empty() && !text.contains(" ") {
+                s.host = move text
+            }
+        }
+        .SetPort { val } => {
+            if !s.read_only && val >= 1024.0 && val <= 65535.0 {
+                s.port = val
+            }
+        }
+        .SetMode { index } => {
+            if !s.read_only && index < 3u32 {
+                s.mode = index
+            }
+        }
+        .AskExport => cmds.save_file("export", "Export Config", "config.json")
+        .FileDone { res } => {
+            match move res {
+                .Chosen { path } => {
+                    s.last_export = move path
+                    s.last_error = ""
+                    cmds.toast("Exported config", 2u32)
+                }
+                .Cancelled => s.last_error = "Cancelled"
+                .Failed { message } => s.last_error = move message
+            }
+        }
+        .AskReset => {
+            cmds.alert(
+                adw.app.AlertOptions {
+                    heading: "Reset settings?",
+                    body: "Restores hostname, port, and environment to defaults.",
+                    confirm_label: "Reset",
+                    appearance: .Destructive,
+                },
+                .ConfirmReset,
+            )
+        }
+        .ConfirmReset => {
+            s.host = "localhost"
+            s.port = 8080.0
+            s.mode = 0u32
+            s.read_only = false
+        }
+    }
+}
+
+pub fn main() -> u8 fails { gobject.GError } {
+    provide { gobject.Sys, gtk.Sys, adw.Sys } {
+        adw.app.launch("Connection Settings", State {}, draw, on)?
+    }
+}
+
+test "skill_form_validation_and_file_result" {
+    provide { adw.app.TestBackend } {
+        let app = adw.app.TestRunner.open<State, Msg>(
+            adw.app.RunConfig { title: "Form" },
+            State {},
+        )?
+        defer app.close()
+
+        let s0 = app.render(draw)?
+        assert s0.duplicate_keys == 0u64
+
+        // Invalid hostname with space is rejected and widget reconciles back to "localhost"
+        assert adw.app.TestControl.push_text("host_ent", "bad host")
+        assert app.pump(draw, on)? == 1u64
+        assert app.state.host == "localhost"
+        let ent = adw.app.TestControl.find_key("host_ent")
+        assert ent is .Some(w) && w.text == "localhost"
+
+        // Valid hostname accepted
+        assert adw.app.TestControl.push_text("host_ent", "api.internal")
+        assert app.pump(draw, on)? == 1u64
+        assert app.state.host == "api.internal"
+
+        // FileResult.Failed preserves error message cleanly
+        assert adw.app.TestControl.push_click("act_export")
+        assert app.pump(draw, on)? == 1u64
+        assert adw.app.TestControl.push_file_failed("export", "Disk full")
+        assert app.pump(draw, on)? == 1u64
+        assert app.state.last_error == "Disk full"
+
+        // Alert confirmation resets state
+        assert adw.app.TestControl.push_click("act_reset")
+        assert app.pump(draw, on)? == 1u64
+        assert adw.app.TestControl.push_alert_response("confirm")
+        assert app.pump(draw, on)? == 1u64
+        assert app.state.host == "localhost"
+
+        app.close()
+        assert adw.app.TestControl.counters().live_widgets == 0u64
+    }
+}

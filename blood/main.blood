@@ -1,0 +1,240 @@
+/// Griffel Blood beta: direct GTK4/Libadwaita UI over the C23 shim.
+/// GtkSourceView editor + WebKit preview + stats + open/save + spellcheck attach.
+namespace griffel
+
+const APP_ID: str = "io.github.hakergeniusz.Griffel-blood"
+const SLOT_ACTION: u32 = 30u32
+const SLOT_BUFFER: u32 = 10u32
+const SLOT_FILE_OPEN: u32 = 40u32
+const SLOT_FILE_SAVE: u32 = 41u32
+const SLOT_FILE_SAVE_AS: u32 = 42u32
+const SLOT_WIN_CLOSE: u32 = 2u32
+
+priv fn get_text(buf: u64) -> str needs { Shim } {
+    let out = Vec.filled<u8>(1048576u64, 0u8)
+    let n = Shim.buffer_get_text(buf, mut out)
+    let len = if n > out.len() { out.len() } else { n }
+    std.text.from_utf8_slice(out[0u64..len]) ?? ""
+}
+
+priv fn make_title(path: str, text: str) -> str {
+    let _ = text
+    if path.is_empty() { "New File".clone() } else { "${leaf(path)} — Griffel" }
+}
+
+priv fn update_status(lbl: u64, buf: u64) needs { Shim } {
+    let s = compute(get_text(buf))
+    label_set_text_s(lbl, "${s.words} words · ${s.characters} characters")
+}
+
+priv fn update_title(win: u64, buf: u64, path: str) needs { Shim } {
+    let title = make_title(path, get_text(buf))
+    window_set_title_s(win, title)
+}
+
+priv fn update_preview(buf: u64, web: u64) needs { Shim } {
+    let html = preview_html(get_text(buf))
+    web_view_load_html_s(web, html)
+}
+
+priv fn save_to(win: u64, buf: u64, path: str, overlay: u64) -> bool needs { Shim, std.sys.Fs } {
+    let text = get_text(buf)
+    if write_file_text(path, text) {
+        update_title(win, buf, path)
+        toast_s(overlay, "Saved", 2000u32)
+        true
+    } else {
+        toast_s(overlay, "Could not save file", 2500u32)
+        false
+    }
+}
+
+priv fn open_path(win: u64, buf: u64, web: u64, path: str, overlay: u64, status_lbl: u64) needs { Shim, std.sys.Fs } {
+    match read_file_text(path) {
+        .Ok(text) => {
+            buffer_set_text_s(buf, text)
+            update_title(win, buf, path)
+            update_status(status_lbl, buf)
+            update_preview(buf, web)
+            toast_s(overlay, "Opened", 1800u32)
+        }
+        .Err(msg) => toast_s(overlay, msg, 2500u32)
+    }
+}
+
+priv fn format_action(buf: u64, action: str) needs { Shim } {
+    let before: str = ""
+    let after: str = ""
+    let placeholder: str = "text"
+    if action == "fmt_bold" { before = "**"; after = "**"; placeholder = "bold" }
+    else if action == "fmt_italic" { before = "_"; after = "_"; placeholder = "italic" }
+    else if action == "fmt_heading" { before = "## "; after = ""; placeholder = "Heading" }
+    else if action == "fmt_list" { before = "- "; after = ""; placeholder = "List item" }
+    else if action == "fmt_quote" { before = "> "; after = ""; placeholder = "Quote" }
+    else if action == "fmt_code" { before = "`"; after = "`"; placeholder = "code" }
+    else if action == "fmt_link" { before = "["; after = "](https://)"; placeholder = "link" }
+    else if action == "fmt_rule" { before = "\n\n---\n\n"; after = ""; placeholder = "" }
+    let start_i = Shim.buffer_get_selection_start(buf)
+    let end_i = Shim.buffer_get_selection_end(buf)
+    let text = get_text(buf)
+    let len = text.len()
+    let s0 = start_i.to_i64()
+    let e0 = end_i.to_i64()
+    let start = if s0 < 0i64 { 0u64 } else { let x = s0.to_u64(); if x > len { len } else { x } }
+    let end = if e0 < 0i64 { 0u64 } else { let x = e0.to_u64(); if x > len { len } else { x } }
+    let end = if end < start { start } else { end }
+    let selected = if end > start { text[start..end].clone() } else { placeholder }
+    let replacement = "${before}${selected}${after}"
+    let _ = buffer_replace_range_s(buf, start.to_i32(), end.to_i32(), replacement)
+    let cursor = (start + before.len() + selected.len()).to_i32()
+    Shim.buffer_set_cursor(buf, cursor)
+}
+
+priv fn handle_event(win: u64, buf: u64, web: u64, overlay: u64, paned: u64, status_lbl: u64,
+                     mut current_path: str, mut preview_visible: bool, mut running: bool,
+                     ev: gobject.RawEvent, text: str) needs { Shim, std.sys.Fs } {
+    if ev.kind == gobject.EV_CLOSE_REQUEST && ev.slot == SLOT_WIN_CLOSE {
+        running = false
+        return
+    }
+    if ev.kind == gobject.EV_CLICKED && ev.slot == SLOT_ACTION {
+        if text.starts_with("fmt_") {
+            format_action(buf, text)
+            update_status(status_lbl, buf)
+        } else if text == "open" {
+            file_dialog_s(win, 0i32, "Open Markdown", "", SLOT_FILE_OPEN)
+        } else if text == "save" {
+            if current_path.is_empty() {
+                file_dialog_s(win, 1i32, "Save Markdown", "Untitled.md", SLOT_FILE_SAVE)
+            } else {
+                let _ = save_to(win, buf, current_path, overlay)
+            }
+        } else if text == "save_as" {
+            let initial = if current_path.is_empty() { "Untitled.md".clone() } else { leaf(current_path) }
+            file_dialog_s(win, 1i32, "Save Markdown As", initial, SLOT_FILE_SAVE_AS)
+        } else if text == "undo" {
+            let _ = Shim.buffer_undo(buf)
+        } else if text == "redo" {
+            let _ = Shim.buffer_redo(buf)
+        } else if text == "preview" {
+            update_preview(buf, web)
+        } else if text == "stats" {
+            let s = compute(get_text(buf))
+            let msg = "${s.words} words, ${s.characters} characters, ${s.sentences} sentences, ${read_time(s.words)} read"
+            toast_s(overlay, msg, 3000u32)
+        }
+    } else if ev.kind == gobject.EV_TOGGLED && ev.slot == SLOT_ACTION {
+        if text == "toggle_preview" {
+            preview_visible = ev.a != 0i64
+            Shim.widget_set_visible(web, if preview_visible { 1i32 } else { 0i32 })
+            if preview_visible {
+                Shim.paned_set_position(paned, 500i32)
+                update_preview(buf, web)
+            }
+        }
+    } else if ev.kind == gobject.EV_FILE_CHOSEN {
+        if ev.a != 0i64 {
+            if ev.slot == SLOT_FILE_OPEN {
+                current_path = text.clone()
+                open_path(win, buf, web, current_path, overlay, status_lbl)
+            } else if ev.slot == SLOT_FILE_SAVE || ev.slot == SLOT_FILE_SAVE_AS {
+                current_path = text.clone()
+                let _ = save_to(win, buf, current_path, overlay)
+            }
+        }
+    } else if ev.kind == gobject.EV_TEXT_CHANGED && ev.slot == SLOT_BUFFER {
+        update_title(win, buf, current_path)
+        update_status(status_lbl, buf)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { Shim, gobject.Sys } {
+        let app = app_new_s(APP_ID)
+        if app == 0u64 {
+            std.sys.Stdio.eprintln("griffel: failed to create application")
+            return 1u8
+        }
+        let win = Shim.window_new(app)
+        Shim.window_set_default_size(win, 1000i32, 720i32)
+        let header = Shim.header_bar_new()
+        Shim.header_bar_set_title_widget(header, label_new_s("New File"))
+        Shim.header_bar_pack_start(header, action_button_new_s("Open", "open"))
+        Shim.header_bar_pack_start(header, action_button_new_s("Save", "save"))
+        Shim.header_bar_pack_start(header, action_button_new_s("Save As", "save_as"))
+        Shim.header_bar_pack_start(header, action_button_new_s("Undo", "undo"))
+        Shim.header_bar_pack_start(header, action_button_new_s("Redo", "redo"))
+        Shim.header_bar_pack_end(header, action_button_new_s("Stats", "stats"))
+        Shim.header_bar_pack_end(header, action_button_new_s("Refresh Preview", "preview"))
+        Shim.header_bar_pack_end(header, toggle_action_new_s("Preview", "toggle_preview"))
+        Shim.window_set_titlebar(win, header)
+
+        let buf = Shim.source_buffer_new()
+        let view = Shim.source_view_new(buf)
+        Shim.source_view_set_margins(view, 72i32, 72i32, 32i32, 32i32)
+        Shim.source_view_set_options(view, 0i32, 0i32, 80i32, 4i32, 2i32)
+        let editor_scroll = Shim.scrolled_window_new()
+        Shim.scrolled_window_set_child(editor_scroll, view)
+        Shim.scrolled_window_set_policy(editor_scroll, 1i32, 1i32)
+
+        let web = Shim.web_view_new()
+        Shim.web_view_set_security(web, 0i32, 1i32)
+        web_view_load_html_s(web, preview_html(""))
+
+        let paned = Shim.paned_new(0i32)
+        Shim.paned_set_start_child(paned, editor_scroll)
+        Shim.paned_set_end_child(paned, web)
+        Shim.paned_set_position(paned, 500i32)
+        Shim.paned_set_resize(paned, 1i32, 1i32)
+
+        Shim.widget_set_visible(web, 0i32)
+        let status_lbl = label_new_s("0 words · 0 characters")
+        Shim.label_set_xalign(status_lbl, 1.0f32)
+        Shim.widget_set_expand(status_lbl, 1i32, 0i32)
+        let status_box = Shim.box_new(0i32, 4i32)
+        Shim.box_append(status_box, action_button_new_s("B", "fmt_bold"))
+        Shim.box_append(status_box, action_button_new_s("I", "fmt_italic"))
+        Shim.box_append(status_box, action_button_new_s("H", "fmt_heading"))
+        Shim.box_append(status_box, action_button_new_s("•", "fmt_list"))
+        Shim.box_append(status_box, action_button_new_s("1.", "fmt_list"))
+        Shim.box_append(status_box, action_button_new_s("\"", "fmt_quote"))
+        Shim.box_append(status_box, action_button_new_s("</>", "fmt_code"))
+        Shim.box_append(status_box, action_button_new_s("[]", "fmt_link"))
+        Shim.box_append(status_box, action_button_new_s("---", "fmt_rule"))
+        Shim.box_append(status_box, status_lbl)
+        Shim.widget_set_margins(status_box, 6i32, 6i32, 12i32, 12i32)
+        let root_box = Shim.box_new(1i32, 0i32)
+        Shim.box_append(root_box, paned)
+        Shim.box_append(root_box, status_box)
+        Shim.widget_set_expand(paned, 1i32, 1i32)
+        Shim.widget_set_expand(root_box, 1i32, 1i32)
+        let overlay = Shim.toast_overlay_new()
+        Shim.toast_overlay_set_child(overlay, root_box)
+        Shim.window_set_child(win, overlay)
+        Shim.window_present(win)
+        Shim.app_activate(app)
+        window_set_title_s(win, make_title("", ""))
+
+        let current_path: str = ""
+        let preview_visible: bool = false
+        let running: bool = true
+        let ev_buf = Vec.filled<gobject.RawEvent>(64u64, gobject.RawEvent {})
+        let txt_buf = Vec.filled<u8>(65536u64, 0u8)
+        while running {
+            let written: u64 = 0u64
+            let n = gobject.Sys.poll_events(1i32, mut ev_buf, mut txt_buf, mut written)
+            let i: u64 = 0u64
+            while i < n {
+                let ev = ev_buf[i]
+                let text = if ev.text_len > 0u32 && written > 0u64 {
+                    gobject.event_text(ev, txt_buf.view_of()[0u64..written])
+                } else { "" }
+                handle_event(win, buf, web, overlay, paned, status_lbl, mut current_path, mut preview_visible, mut running, ev, text)
+                i += 1u64
+            }
+        }
+        Shim.window_close(win)
+        Shim.app_release(app)
+    }
+    0u8
+}
