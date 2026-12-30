@@ -73,6 +73,17 @@ pub fn flow_after_recovery(original: str) -> DocFlow {
     DocFlow { path: original.trim().clone(), dirty: true, recovered: true }
 }
 
+/// Recovery flow when the original file no longer exists on disk: keep the
+/// document unsaved so saving prompts Save As (`06-edge-cases.md` §5).
+pub fn flow_after_recovery_checked(original: str, original_exists: bool) -> DocFlow {
+    let p = original.trim().clone()
+    if p.is_empty() || !original_exists {
+        DocFlow { path: "", dirty: true, recovered: true }
+    } else {
+        DocFlow { path: p, dirty: true, recovered: true }
+    }
+}
+
 pub fn flow_after_open(path: str) -> DocFlow {
     DocFlow { path: path.clone(), dirty: false, recovered: false }
 }
@@ -93,6 +104,17 @@ pub fn recovery_banner_text(original: str) -> str {
         "Recovered unsaved document from an autosave snapshot"
     } else {
         "Recovered unsaved changes for ${leaf(p)} — Save writes to the original file"
+    }
+}
+
+pub fn recovery_banner_text_checked(original: str, original_exists: bool) -> str {
+    let p = original.trim()
+    if p.is_empty() {
+        "Recovered unsaved document from an autosave snapshot"
+    } else if !original_exists {
+        "Recovered unsaved changes for ${leaf(p)} — the original file no longer exists; Save will ask for a new location"
+    } else {
+        recovery_banner_text(original)
     }
 }
 
@@ -227,6 +249,15 @@ test "recovery_ui_flow_reassociation" {
     let banner = recovery_banner_text("/home/u/notes/todo.md")
     assert banner.contains("todo.md")
     assert banner.contains("original file")
+    // Missing original file on disk: unsaved document, banner explains Save As.
+    let missing = flow_after_recovery_checked("/tmp/deleted.md", false)
+    assert missing == DocFlow { path: "", dirty: true, recovered: true }
+    assert flow_after_recovery_checked("/tmp/live.md", true).path == "/tmp/live.md"
+    assert flow_after_recovery_checked("", true).path == ""
+    let mb = recovery_banner_text_checked("/home/u/notes/todo.md", false)
+    assert mb.contains("todo.md")
+    assert mb.contains("no longer exists")
+    assert recovery_banner_text_checked("/home/u/notes/todo.md", true).contains("original file")
 }
 
 test "recovery_roundtrip" {

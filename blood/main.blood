@@ -21,20 +21,19 @@ const SLOT_EXPORT_PDF: u32 = 45u32
 const SLOT_EXPORT_ADVANCED: u32 = 46u32
 const SLOT_EXPORT_DIALOG_CLOSE: u32 = 47u32
 const SLOT_PREVIEW_WIN_CLOSE: u32 = 48u32
+const SLOT_FILE_IMAGE: u32 = 49u32
+const SLOT_UNSAVED_DIALOG_CLOSE: u32 = 50u32
+const SLOT_INFO_DIALOG_CLOSE: u32 = 51u32
 const SLOT_WIN_CLOSE: u32 = 2u32
 
 struct Handles {
     win: u64 = 0u64
     buf: u64 = 0u64
     view: u64 = 0u64
-    web: u64 = 0u64
     warning_page: u64 = 0u64
     preview_holder: u64 = 0u64
     editor_scroll: u64 = 0u64
-    content_stack: u64 = 0u64
-    editor_page: u64 = 0u64
     hpaned: u64 = 0u64
-    vpaned: u64 = 0u64
     overlay: u64 = 0u64
     status_lbl: u64 = 0u64
     title_lbl: u64 = 0u64
@@ -52,7 +51,9 @@ struct Handles {
     focus_btn: u64 = 0u64
     hemingway_btn: u64 = 0u64
     code_btn: u64 = 0u64
+    spell_btn: u64 = 0u64
     layout_pop: u64 = 0u64
+    table_pop: u64 = 0u64
     export_pop: u64 = 0u64
     recovery_bar: u64 = 0u64
     recovery_lbl: u64 = 0u64
@@ -68,8 +69,18 @@ struct AppState {
     preview_mode: PreviewMode = .HalfWidth
     security_level: SecurityLevel = .Unrestricted
     security_policy: SecurityPolicy = .Ask
+    web: u64 = 0u64
+    aux_web: u64 = 0u64
     preview_win: u64 = 0u64
     export_dialog: u64 = 0u64
+    info_dialog: u64 = 0u64
+    unsaved_dialog: u64 = 0u64
+    pending_action: str = ""
+    pending_image_start: u64 = 0u64
+    pending_image_end: u64 = 0u64
+    pending_image_caption: str = ""
+    spell_enabled: bool = true
+    spell_available: bool = false
     pending_export_format: u64 = 10u64
     export_standalone: bool = true
     export_toc: bool = false
@@ -124,7 +135,7 @@ priv fn update_title(h: Handles, st: AppState) needs { Shim } {
 priv fn apply_code_mode(h: Handles, mut st: AppState, on: bool) needs { Shim } {
     st.code_mode = on
     Shim.widget_set_action_active(h.code_btn, if on { 1i32 } else { 0i32 })
-    Shim.source_view_set_options(h.view, if on { 1i32 } else { 0i32 }, 0i32, 80i32, 4i32, 2i32)
+    Shim.source_view_set_options(h.view, if on { 1i32 } else { 0i32 }, 0i32, 80i32, 4i32, 0i32)
     let text = get_text(h.buf)
     update_highlight(h, text, on)
     if st.focus_active { update_focus(h, text) }
@@ -198,28 +209,31 @@ priv fn clear_focus(h: Handles) needs { Shim } {
 }
 
 priv fn update_preview(h: Handles, mut st: AppState) needs { Shim, std.sys.Process } {
-    // Loading HTML before the preview pane is mapped leaves WebKit blank
-    // on X11; retry on the next event-loop turn until it is mapped.
-    let mapped = Shim.widget_get_mapped(h.preview_holder)
-    let web_mapped = Shim.widget_get_mapped(h.web)
-    if mapped == 0i32 || web_mapped == 0i32 { return }
-    if st.security_level == .Ask {
+    let target = if st.preview_win != 0u64 { st.aux_web } else { st.web }
+    if target == 0u64 { return }
+    let mapped = Shim.widget_get_mapped(target)
+    if mapped == 0i32 || Shim.widget_get_width(target) <= 1i32 { return }
+    let windowed = st.preview_win != 0u64
+    if st.security_level == .Ask && !windowed {
         // Security warning page (§5): no HTML is rendered until the user
         // chooses a level for this file.
-        Shim.widget_set_visible(h.web, 0i32)
-        Shim.widget_set_visible(h.warning_page, 1i32)
+        stack_set_visible_child_name_s(h.preview_holder, "warn")
         st.preview_dirty = false
         st.last_preview_ms = Shim.monotonic_ms()
         return
     }
     let text = get_text(h.buf)
-    let restricted = security_restricted(st.security_level)
-    Shim.web_view_set_security(h.web, if restricted { 0i32 } else { 1i32 }, 1i32)
+    // The windowed preview has no inline warning page; fall back to a
+    // restricted render until the file is reopened in a split layout.
+    let restricted = if st.security_level == .Ask { true } else { security_restricted(st.security_level) }
+    Shim.web_view_set_security(target, if restricted { 0i32 } else { 1i32 }, 1i32)
     let dark = Shim.color_scheme_dark() != 0i32
     let html = render_preview_html(text, restricted, dark)
-    Shim.widget_set_visible(h.warning_page, 0i32)
-    Shim.widget_set_visible(h.web, 1i32)
-    web_view_load_html_s(h.web, html)
+    if !windowed {
+        stack_set_visible_child_name_s(h.preview_holder, "web")
+    }
+    let base = file_uri_dir(st.current_path.clone())
+    web_view_load_html_base_s(target, html, base)
     st.preview_dirty = false
     st.last_preview_ms = Shim.monotonic_ms()
 }
@@ -234,10 +248,11 @@ priv fn save_to(h: Handles, mut st: AppState, path: str) -> bool needs { Shim, s
         delete_snapshot_host()
         Shim.revealer_set_reveal_child(h.recovery_bar, 0i32)
         update_title(h, st)
+        st.last_snapshot_ms = 0u64
         toast_s(h.overlay, "Saved", 2000u32)
         true
     } else {
-        toast_s(h.overlay, "Could not save file", 2500u32)
+        show_info_dialog(h, mut st, "Could not save file", "Could not write ${leaf(path.clone())}. Check the file permissions and available disk space.")
         false
     }
 }
@@ -247,10 +262,12 @@ priv fn open_path(h: Handles, mut st: AppState, path: str) needs { Shim, std.sys
         .Ok(text) => {
             st.skip_next_change = true
             buffer_set_text_s(h.buf, text)
+            Shim.buffer_clear_history(h.buf)
             let flow = flow_after_open(path.clone())
             st.current_path = flow.path.clone()
             st.dirty = flow.dirty
             st.snapshot_dirty = false
+            st.last_snapshot_ms = 0u64
             st.security_level = evaluate_security(text.clone(), false, st.security_policy)
             delete_snapshot_host()
             Shim.revealer_set_reveal_child(h.recovery_bar, 0i32)
@@ -270,36 +287,109 @@ priv fn open_path(h: Handles, mut st: AppState, path: str) needs { Shim, std.sys
             }
             toast_s(h.overlay, "Opened", 1800u32)
         }
-        .Err(msg) => toast_s(h.overlay, msg, 2500u32)
+        .Err(msg) => {
+            show_info_dialog(h, mut st, "Could not open file", "Could not read ${leaf(path.clone())}: ${msg}")
+            if !st.dirty { reset_document(h, mut st) }
+        }
     }
 }
 
-priv fn format_action(buf: u64, action: str) needs { Shim } {
-    let before: str = ""
-    let after: str = ""
-    let placeholder: str = "text"
-    if action == "fmt_bold" { before = "**"; after = "**"; placeholder = "bold" }
-    else if action == "fmt_italic" { before = "_"; after = "_"; placeholder = "italic" }
-    else if action == "fmt_heading" { before = "## "; after = ""; placeholder = "Heading" }
-    else if action == "fmt_list" { before = "- "; after = ""; placeholder = "List item" }
-    else if action == "fmt_quote" { before = "> "; after = ""; placeholder = "Quote" }
-    else if action == "fmt_code" { before = "`"; after = "`"; placeholder = "code" }
-    else if action == "fmt_link" { before = "["; after = "](https://)"; placeholder = "link" }
-    else if action == "fmt_rule" { before = "\n\n---\n\n"; after = ""; placeholder = "" }
-    let start_i = Shim.buffer_get_selection_start(buf)
-    let end_i = Shim.buffer_get_selection_end(buf)
+priv fn buffer_sel(buf: u64) -> (u64, u64, u64) needs { Shim } {
     let text = get_text(buf)
-    let len = text.len()
-    let s0 = start_i.to_i64()
-    let e0 = end_i.to_i64()
-    let start = if s0 < 0i64 { 0u64 } else { let x = s0.to_u64(); if x > len { len } else { x } }
-    let end = if e0 < 0i64 { 0u64 } else { let x = e0.to_u64(); if x > len { len } else { x } }
-    let end = if end < start { start } else { end }
-    let selected = if end > start { text[start..end].clone() } else { placeholder }
-    let replacement = "${before}${selected}${after}"
-    let _ = buffer_replace_range_s(buf, start.to_i32(), end.to_i32(), replacement)
-    let cursor = (start + before.len() + selected.len()).to_i32()
-    Shim.buffer_set_cursor(buf, cursor)
+    let len = char_count_of(text)
+    let si = Shim.buffer_get_selection_start(buf)
+    let ei = Shim.buffer_get_selection_end(buf)
+    let ci = Shim.buffer_get_cursor(buf)
+    let s0 = if si < 0i32 { 0u64 } else { si.to_u64() }
+    let e0 = if ei < 0i32 { s0 } else { ei.to_u64() }
+    let c0 = if ci < 0i32 { 0u64 } else { ci.to_u64() }
+    let s = if s0 > len { len } else { s0 }
+    let e = if e0 > len { len } else { e0 }
+    let c = if c0 > len { len } else { c0 }
+    (s, e, c)
+}
+
+priv fn apply_format_edit(h: Handles, st: AppState, edit: FormatEdit) needs { Shim } {
+    let _ = buffer_replace_range_s(h.buf, edit.start.to_i32(), edit.end.to_i32(), edit.replacement.clone())
+    if edit.sel_end > edit.sel_start {
+        Shim.buffer_select_range(h.buf, edit.sel_start.to_i32(), edit.sel_end.to_i32())
+    } else {
+        Shim.buffer_set_cursor(h.buf, edit.sel_start.to_i32())
+    }
+    update_status(h.status_lbl, h.buf)
+    Shim.widget_grab_focus(h.view)
+}
+
+priv fn start_image_insert(h: Handles, mut st: AppState) needs { Shim } {
+    let (ss, se, cur) = buffer_sel(h.buf)
+    let text = get_text(h.buf)
+    let start = if se > ss { ss } else { cur }
+    let end = if se > ss { se } else { cur }
+    st.pending_image_start = start
+    st.pending_image_end = end
+    st.pending_image_caption = char_slice(text, start, end)
+    let folder = doc_folder(st.current_path.clone())
+    file_dialog_at_s(h.win, 2i32, "Insert Image", "", folder, SLOT_FILE_IMAGE)
+}
+
+priv fn complete_image_insert(h: Handles, mut st: AppState, path: str) needs { Shim } {
+    let text = get_text(h.buf)
+    let edit = image_command(text, st.pending_image_start, st.pending_image_end, path,
+                             st.current_path.clone(), st.pending_image_caption.clone())
+    st.pending_image_caption = ""
+    apply_format_edit(h, st, edit)
+}
+
+priv fn apply_heading_level(h: Handles, st: AppState, level: u64) needs { Shim } {
+    let text = get_text(h.buf)
+    let (ss, se, cur) = buffer_sel(h.buf)
+    let edit = heading_level_command(text, ss, se, cur, level)
+    apply_format_edit(h, st, edit)
+}
+
+priv fn run_format_command(h: Handles, mut st: AppState, action: str) needs { Shim } {
+    if action == "fmt_image" {
+        start_image_insert(h, mut st)
+        return
+    }
+    let text = get_text(h.buf)
+    let (ss, se, cur) = buffer_sel(h.buf)
+    let prev = previous_lines(h.buf, Shim.buffer_get_line_at_cursor(h.buf))
+    let edit = if action == "fmt_bold" {
+        wrap_command(text, ss, se, "**", "bold")
+    } else if action == "fmt_italic" {
+        wrap_command(text, ss, se, "_", "italic")
+    } else if action == "fmt_strike" {
+        wrap_command(text, ss, se, "~~", "strikethrough")
+    } else if action == "fmt_heading" {
+        heading_command(text, ss, se, cur)
+    } else if action == "fmt_bullet" || action == "fmt_list" {
+        list_command(text, ss, se, cur, .Bullet, prev)
+    } else if action == "fmt_numbered" {
+        list_command(text, ss, se, cur, .Numbered, prev)
+    } else if action == "fmt_checklist" {
+        list_command(text, ss, se, cur, .Checklist, prev)
+    } else if action == "fmt_quote" {
+        quote_command(text, ss, se, cur)
+    } else if action == "fmt_code" {
+        code_command(text, ss, se, cur)
+    } else if action == "fmt_link" {
+        link_command(text, ss, se)
+    } else if action == "fmt_rule" {
+        rule_command(text, ss, se)
+    } else if action == "fmt_table" {
+        table_edit(text, ss, se, 3u64, 2u64, 66u64)
+    } else {
+        FormatEdit { start: ss, end: se, replacement: char_slice(text, ss, se), sel_start: ss, sel_end: se }
+    }
+    apply_format_edit(h, st, edit)
+}
+
+priv fn apply_table_size(h: Handles, st: AppState, rows: u64, cols: u64) needs { Shim } {
+    let text = get_text(h.buf)
+    let (ss, se, _) = buffer_sel(h.buf)
+    let edit = table_edit(text, ss, se, rows, cols, 66u64)
+    apply_format_edit(h, st, edit)
 }
 
 // ---- Search & replace UI -------------------------------------------------
@@ -465,6 +555,7 @@ priv fn replace_all_matches(h: Handles, mut st: AppState) needs { Shim } {
 priv fn toggle_focus(h: Handles, mut st: AppState, active: bool) needs { Shim } {
     st.focus_active = active
     Shim.widget_set_action_active(h.focus_btn, if active { 1i32 } else { 0i32 })
+    apply_spell(h, st)
     if active {
         // Half-viewport margins let the first/last line reach the center.
         Shim.source_view_set_margins(h.view, 72i32, 72i32, 260i32, 260i32)
@@ -488,30 +579,22 @@ priv fn toggle_hemingway(h: Handles, mut st: AppState, active: bool) needs { Shi
 
 // ---- Preview layout modes & security ------------------------------------
 
-priv fn reclaim_preview_holder(h: Handles) needs { Shim } {
-    // Detach the shared preview widget before an auxiliary window is
-    // destroyed, otherwise GTK destroys the widget with the window.
-    Shim.widget_detach(h.preview_holder)
-    Shim.box_append(h.editor_page, h.preview_holder)
-    Shim.widget_set_visible(h.preview_holder, 0i32)
-}
-
 priv fn close_preview_window(h: Handles, mut st: AppState) needs { Shim } {
     if st.preview_win != 0u64 {
         let w = st.preview_win
         st.preview_win = 0u64
-        reclaim_preview_holder(h)
+        st.aux_web = 0u64
         Shim.window_close(w)
     }
 }
 
 priv fn show_editor_only(h: Handles, mut st: AppState) needs { Shim } {
     close_preview_window(h, mut st)
-    Shim.widget_detach(h.editor_scroll)
-    Shim.widget_detach(h.preview_holder)
-    Shim.box_append(h.editor_page, h.editor_scroll)
-    stack_set_visible_child_name_s(h.content_stack, "editor")
-    Shim.widget_set_visible(h.preview_holder, 0i32)
+    Shim.widget_set_visible(h.editor_scroll, 1i32)
+    Shim.paned_set_orientation(h.hpaned, 0i32)
+    // Never hide the preview holder: WebKitGTK under X11 stops painting if
+    // its container is unmapped and remapped. Collapse the split instead.
+    Shim.paned_set_position(h.hpaned, 1000000i32)
 }
 
 priv fn apply_preview_mode(h: Handles, mut st: AppState, mode: PreviewMode) needs { Shim } {
@@ -523,43 +606,45 @@ priv fn apply_preview_mode(h: Handles, mut st: AppState, mode: PreviewMode) need
     if st.preview_win != 0u64 && mode != .Windowed {
         close_preview_window(h, mut st)
     }
-    Shim.widget_detach(h.editor_scroll)
-    Shim.widget_detach(h.preview_holder)
     Shim.widget_set_visible(h.preview_holder, 1i32)
     match mode {
         .FullWidth => {
-            Shim.box_append(h.editor_page, h.preview_holder)
-            stack_set_visible_child_name_s(h.content_stack, "editor")
+            Shim.widget_set_visible(h.editor_scroll, 0i32)
+            Shim.paned_set_orientation(h.hpaned, 0i32)
+            Shim.paned_set_position(h.hpaned, 0i32)
         }
         .HalfWidth => {
-            Shim.paned_set_start_child(h.hpaned, h.editor_scroll)
-            Shim.paned_set_end_child(h.hpaned, h.preview_holder)
+            Shim.widget_set_visible(h.editor_scroll, 1i32)
+            Shim.paned_set_orientation(h.hpaned, 0i32)
             Shim.paned_set_position(h.hpaned, 500i32)
-            stack_set_visible_child_name_s(h.content_stack, "half-width")
         }
         .HalfHeight => {
-            Shim.paned_set_start_child(h.vpaned, h.editor_scroll)
-            Shim.paned_set_end_child(h.vpaned, h.preview_holder)
-            Shim.paned_set_position(h.vpaned, 340i32)
-            stack_set_visible_child_name_s(h.content_stack, "half-height")
+            Shim.widget_set_visible(h.editor_scroll, 1i32)
+            Shim.paned_set_orientation(h.hpaned, 1i32)
+            Shim.paned_set_position(h.hpaned, 340i32)
         }
         .Windowed => {
-            Shim.box_append(h.editor_page, h.editor_scroll)
-            stack_set_visible_child_name_s(h.content_stack, "editor")
+            Shim.widget_set_visible(h.editor_scroll, 1i32)
+            Shim.paned_set_orientation(h.hpaned, 0i32)
+            Shim.paned_set_position(h.hpaned, 1000000i32)
             if st.preview_win == 0u64 {
                 let title = preview_window_title(st.current_path.clone())
                 let w = aux_window_new_s(h.win, title, 700i32, 700i32, SLOT_PREVIEW_WIN_CLOSE, 0i32)
                 if w != 0u64 {
+                    let aux = Shim.web_view_new()
+                    Shim.web_view_set_security(aux, 0i32, 1i32)
+                    Shim.widget_set_expand(aux, 1i32, 1i32)
+                    Shim.widget_set_visible(aux, 1i32)
+                    Shim.window_set_child(w, aux)
                     st.preview_win = w
-                    Shim.window_set_child(w, h.preview_holder)
+                    st.aux_web = aux
                     Shim.window_present(w)
-                } else {
-                    Shim.box_append(h.editor_page, h.preview_holder)
                 }
             } else {
-                Shim.window_set_child(st.preview_win, h.preview_holder)
                 Shim.window_present(st.preview_win)
             }
+            st.preview_dirty = true
+            st.last_preview_ms = 0u64
         }
     }
 }
@@ -574,7 +659,6 @@ priv fn toggle_preview_action(h: Handles, mut st: AppState) needs { Shim } {
         st.security_level = evaluate_security(text, is_new, st.security_policy)
         let mode = st.preview_mode
         apply_preview_mode(h, mut st, mode)
-        Shim.widget_set_visible(h.preview_holder, 1i32)
         st.preview_dirty = true
         st.last_preview_ms = 0u64
     } else {
@@ -584,10 +668,173 @@ priv fn toggle_preview_action(h: Handles, mut st: AppState) needs { Shim } {
 
 priv fn choose_security(h: Handles, mut st: AppState, level: SecurityLevel) needs { Shim } {
     st.security_level = level
-    Shim.widget_set_visible(h.warning_page, 0i32)
-    Shim.widget_set_visible(h.web, 1i32)
+    stack_set_visible_child_name_s(h.preview_holder, "web")
     st.preview_dirty = true
     st.last_preview_ms = 0u64
+}
+
+// ---- Spell checking (optional libspelling) -------------------------------
+
+priv fn apply_spell(h: Handles, st: AppState) needs { Shim } {
+    if st.spell_available {
+        let on = st.spell_enabled && !st.focus_active
+        Shim.spellcheck_set_enabled(h.buf, if on { 1i32 } else { 0i32 })
+    }
+}
+
+priv fn set_spell_enabled(h: Handles, mut st: AppState, on: bool) needs { Shim } {
+    if !st.spell_available {
+        Shim.widget_set_action_active(h.spell_btn, 0i32)
+        toast_s(h.overlay, "Spell checking is unavailable: install libspelling to enable it", 3200u32)
+        return
+    }
+    st.spell_enabled = on
+    Shim.widget_set_action_active(h.spell_btn, if on { 1i32 } else { 0i32 })
+    apply_spell(h, st)
+    if on {
+        let lang_out = Vec.filled<u8>(64u64, 0u8)
+        let n = Shim.spellcheck_language(h.buf, mut lang_out)
+        let len = if n > lang_out.len() { lang_out.len() } else { n }
+        let lang = std.text.from_utf8_slice(lang_out[0u64..len]) ?? ""
+        if lang.is_empty() { toast_s(h.overlay, "Spell checking on", 1400u32) }
+        else { toast_s(h.overlay, "Spell checking on (${lang})", 1400u32) }
+    } else {
+        toast_s(h.overlay, "Spell checking off", 1400u32)
+    }
+}
+
+// ---- Informational dialog, unsaved guard, document lifecycle -------------
+
+priv fn close_info_dialog(mut st: AppState) needs { Shim } {
+    if st.info_dialog != 0u64 {
+        let d = st.info_dialog
+        st.info_dialog = 0u64
+        Shim.window_close(d)
+    }
+}
+
+priv fn show_info_dialog(h: Handles, mut st: AppState, title: str, body: str) needs { Shim } {
+    close_info_dialog(mut st)
+    let dlg = aux_window_new_s(h.win, title, 440i32, 220i32, SLOT_INFO_DIALOG_CLOSE, 1i32)
+    if dlg == 0u64 { return }
+    st.info_dialog = dlg
+    let root = Shim.box_new(1i32, 12i32)
+    Shim.widget_set_margins(root, 18i32, 18i32, 18i32, 18i32)
+    let heading = label_new_s(title)
+    widget_add_css_class_s(heading, "title-4")
+    Shim.box_append(root, heading)
+    let text = label_new_s(body)
+    Shim.label_set_wrap(text, 1i32)
+    Shim.label_set_justify(text, 2i32)
+    Shim.label_set_width_chars(text, 46i32)
+    widget_add_css_class_s(text, "dim-label")
+    Shim.box_append(root, text)
+    let ok = action_button_new_s("Close", "info_close")
+    Shim.widget_set_align(ok, 3i32, 0i32)
+    widget_add_css_class_s(ok, "suggested-action")
+    Shim.box_append(root, ok)
+    Shim.widget_set_expand(root, 1i32, 1i32)
+    Shim.window_set_child(dlg, root)
+    Shim.window_present(dlg)
+}
+
+priv fn close_unsaved_dialog(mut st: AppState) needs { Shim } {
+    if st.unsaved_dialog != 0u64 {
+        let d = st.unsaved_dialog
+        st.unsaved_dialog = 0u64
+        Shim.window_close(d)
+    }
+}
+
+priv fn open_unsaved_dialog(h: Handles, mut st: AppState, pending: str) needs { Shim } {
+    if st.unsaved_dialog != 0u64 { return }
+    let name = if st.current_path.is_empty() { "this document" } else { leaf(st.current_path.clone()) }
+    let dlg = aux_window_new_s(h.win, "Unsaved Changes", 440i32, 190i32, SLOT_UNSAVED_DIALOG_CLOSE, 1i32)
+    if dlg == 0u64 { return }
+    st.unsaved_dialog = dlg
+    st.pending_action = pending.clone()
+    let root = Shim.box_new(1i32, 12i32)
+    Shim.widget_set_margins(root, 18i32, 18i32, 18i32, 18i32)
+    let heading = label_new_s("Save changes to ${name}?")
+    widget_add_css_class_s(heading, "title-4")
+    Shim.box_append(root, heading)
+    let body = label_new_s("Your changes will be lost if you do not save them.")
+    Shim.label_set_wrap(body, 1i32)
+    Shim.label_set_justify(body, 2i32)
+    widget_add_css_class_s(body, "dim-label")
+    Shim.box_append(root, body)
+    let row = Shim.box_new(0i32, 8i32)
+    Shim.widget_set_align(row, 3i32, 0i32)
+    let cancel = action_button_new_s("Cancel", "unsaved_cancel")
+    let discard = action_button_new_s("Discard", "unsaved_discard")
+    let save = action_button_new_s("Save", "unsaved_save")
+    widget_add_css_class_s(discard, "destructive-action")
+    widget_add_css_class_s(save, "suggested-action")
+    Shim.box_append(row, cancel)
+    Shim.box_append(row, discard)
+    Shim.box_append(row, save)
+    Shim.box_append(root, row)
+    Shim.widget_set_expand(root, 1i32, 1i32)
+    Shim.window_set_child(dlg, root)
+    Shim.window_present(dlg)
+}
+
+priv fn close_app_now(h: Handles, mut st: AppState) needs { Shim, std.sys.Fs, std.sys.Env } {
+    close_preview_window(h, mut st)
+    close_export_dialog(mut st)
+    close_info_dialog(mut st)
+    close_unsaved_dialog(mut st)
+    delete_snapshot_host()
+    st.running = false
+}
+
+priv fn reset_document(h: Handles, mut st: AppState) needs { Shim, std.sys.Fs, std.sys.Env } {
+    st.skip_next_change = true
+    buffer_set_text_s(h.buf, "")
+    Shim.buffer_clear_history(h.buf)
+    st.current_path = ""
+    st.dirty = false
+    st.snapshot_dirty = false
+    st.last_snapshot_ms = 0u64
+    delete_snapshot_host()
+    Shim.revealer_set_reveal_child(h.recovery_bar, 0i32)
+    st.security_level = .Unrestricted
+    if st.search_visible { close_search(h, mut st) }
+    if st.code_mode {
+        st.code_mode_pref = false
+        apply_code_mode(h, mut st, false)
+    }
+    update_title(h, st)
+    update_status(h.status_lbl, h.buf)
+    let text = get_text(h.buf)
+    update_highlight(h, text, st.code_mode)
+    if st.focus_active { update_focus(h, text) }
+    if st.preview_visible {
+        st.preview_dirty = true
+        st.last_preview_ms = 0u64
+    }
+    Shim.widget_grab_focus(h.view)
+}
+
+priv fn run_pending_action(h: Handles, mut st: AppState) needs { Shim, std.sys.Fs, std.sys.Env } {
+    let action = st.pending_action.clone()
+    st.pending_action = ""
+    if action == "new" {
+        reset_document(h, mut st)
+    } else if action == "close" || action == "quit" {
+        close_app_now(h, mut st)
+    }
+}
+
+priv fn request_document_action(h: Handles, mut st: AppState, action: str)
+needs { Shim, std.sys.Fs, std.sys.Env } {
+    if st.dirty {
+        open_unsaved_dialog(h, mut st, action)
+    } else if action == "new" {
+        reset_document(h, mut st)
+    } else if action == "close" || action == "quit" {
+        close_app_now(h, mut st)
+    }
 }
 
 // ---- Export UI ----------------------------------------------------------
@@ -599,16 +846,18 @@ priv fn export_initial_name(st: AppState, ext: str) -> str {
 
 priv fn open_export_dialog(h: Handles, st: AppState, title: str, ext: str, slot: u32) needs { Shim } {
     let name = export_initial_name(st, ext)
-    file_dialog_s(h.win, 1i32, title, name, slot)
+    let folder = doc_folder(st.current_path.clone())
+    file_dialog_at_s(h.win, 1i32, title, name, folder, slot)
 }
 
-priv fn perform_export(h: Handles, st: AppState, idx: u64, path: str, opts: ExportOptions)
+priv fn perform_export(h: Handles, mut st: AppState, idx: u64, path: str, opts: ExportOptions)
 needs { Shim, std.sys.Fs, std.sys.Process } {
     let text = get_text(h.buf)
     let dark = Shim.color_scheme_dark() != 0i32
-    match export_to_file(text, idx, path, opts, dark) {
+    let base = doc_folder(st.current_path.clone())
+    match export_to_file_in(text, idx, path, opts, dark, base) {
         .Ok(msg) => toast_s(h.overlay, msg, 2500u32),
-        .Err(msg) => toast_s(h.overlay, msg, 4000u32),
+        .Err(msg) => show_info_dialog(h, mut st, "Export failed", msg),
     }
 }
 
@@ -677,7 +926,7 @@ priv fn open_export_advanced(h: Handles, mut st: AppState) needs { Shim } {
 }
 
 priv fn handle_export_click(h: Handles, mut st: AppState, action: str)
-needs { Shim, std.sys.Fs, std.sys.Process } {
+needs { Shim, std.sys.Process } {
     Shim.popover_popdown(h.export_pop)
     if action == "export_html" {
         open_export_dialog(h, st, "Export as HTML", "html", SLOT_EXPORT_HTML)
@@ -686,7 +935,7 @@ needs { Shim, std.sys.Fs, std.sys.Process } {
     } else if action == "export_pdf" {
         let blocker = export_blocker(export_format(0u64))
         if !blocker.is_empty() {
-            toast_s(h.overlay, blocker, 4000u32)
+            show_info_dialog(h, mut st, "Export engine not available", blocker)
         } else {
             open_export_dialog(h, st, "Export as PDF", "pdf", SLOT_EXPORT_PDF)
         }
@@ -711,7 +960,7 @@ needs { Shim, std.sys.Fs, std.sys.Process } {
                         window_set_title_s(st.export_dialog, "Export to ${f.name}")
                         show_export_guidance(h, st, blocker)
                     } else {
-                        toast_s(h.overlay, blocker, 4000u32)
+                        show_info_dialog(h, mut st, "Export engine not available", blocker)
                     }
                 } else {
                     close_export_dialog(mut st)
@@ -957,7 +1206,16 @@ priv fn handle_key(h: Handles, mut st: AppState, action: i64, text: str) needs {
             toast_s(h.overlay, "Text cannot be deleted in Hemingway Mode", 3000u32)
         }
     } else if action == 2i64 {
-        if st.search_visible { close_search(h, mut st) }
+        if st.search_visible {
+            close_search(h, mut st)
+        } else if st.unsaved_dialog != 0u64 {
+            st.pending_action = ""
+            close_unsaved_dialog(mut st)
+        } else if st.info_dialog != 0u64 {
+            close_info_dialog(mut st)
+        } else if st.export_dialog != 0u64 {
+            close_export_dialog(mut st)
+        }
     } else if action == 10i64 {
         open_search(h, mut st, false)
     } else if action == 11i64 {
@@ -972,12 +1230,23 @@ priv fn handle_key(h: Handles, mut st: AppState, action: i64, text: str) needs {
         let flow = DocFlow { path: st.current_path.clone(), dirty: st.dirty, recovered: false }
         let target = flow_save_path(flow, "")
         if target.is_empty() {
-            file_dialog_s(h.win, 1i32, "Save Markdown", "Untitled.md", SLOT_FILE_SAVE)
+            file_dialog_at_s(h.win, 1i32, "Save Markdown", "Untitled.md", doc_folder(st.current_path.clone()), SLOT_FILE_SAVE)
         } else {
             let _ = save_to(h, mut st, target)
         }
     } else if action == 16i64 {
-        file_dialog_s(h.win, 0i32, "Open Markdown", "", SLOT_FILE_OPEN)
+        file_dialog_at_s(h.win, 0i32, "Open Markdown", "", doc_folder(st.current_path.clone()), SLOT_FILE_OPEN)
+    } else if action == 17i64 {
+        let initial = save_dialog_name(st.current_path.clone())
+        file_dialog_at_s(h.win, 1i32, "Save Markdown As", initial, doc_folder(st.current_path.clone()), SLOT_FILE_SAVE_AS)
+    } else if action == 18i64 {
+        set_spell_enabled(h, mut st, !st.spell_enabled)
+    } else if action == 19i64 {
+        if Shim.window_is_fullscreen(h.win) != 0i32 {
+            Shim.window_unfullscreen(h.win)
+        } else {
+            Shim.window_fullscreen(h.win)
+        }
     } else if action == 20i64 {
         key_char(h, mut st, text.clone())
     } else if action == 21i64 {
@@ -988,6 +1257,24 @@ priv fn handle_key(h: Handles, mut st: AppState, action: i64, text: str) needs {
         key_outdent(h, mut st)
     } else if action == 24i64 {
         key_backspace(h, mut st)
+    } else if action == 25i64 {
+        request_document_action(h, mut st, "close")
+    } else if action == 26i64 {
+        request_document_action(h, mut st, "quit")
+    } else if action == 27i64 {
+        request_document_action(h, mut st, "new")
+    } else if action == 28i64 {
+        run_format_command(h, mut st, "fmt_rule")
+    } else if action == 30i64 {
+        run_format_command(h, mut st, "fmt_bold")
+    } else if action == 31i64 {
+        run_format_command(h, mut st, "fmt_italic")
+    } else if action == 32i64 {
+        run_format_command(h, mut st, "fmt_strike")
+    } else if action == 34i64 {
+        run_format_command(h, mut st, "fmt_bullet")
+    } else if action >= 50i64 && action <= 55i64 {
+        apply_heading_level(h, st, (action - 49i64).to_u64())
     }
 }
 
@@ -1009,36 +1296,64 @@ priv fn handle_text_changed(h: Handles, mut st: AppState) needs { Shim } {
 
 priv fn handle_event(h: Handles, mut st: AppState, ev: gobject.RawEvent, text: str)
 needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if ev.kind == gobject.EV_APP_ACTIVATE {
+        Shim.window_present(h.win)
+        return
+    }
     if ev.kind == gobject.EV_CLOSE_REQUEST && ev.slot == SLOT_WIN_CLOSE {
-        close_preview_window(h, mut st)
-        close_export_dialog(mut st)
-        delete_snapshot_host()
-        st.running = false
+        request_document_action(h, mut st, "close")
         return
     }
     if ev.kind == gobject.EV_CLOSE_REQUEST && ev.slot == SLOT_PREVIEW_WIN_CLOSE {
         if st.preview_win != 0u64 {
             st.preview_win = 0u64
-            reclaim_preview_holder(h)
+            st.aux_web = 0u64
+            if st.preview_visible { toggle_preview_action(h, mut st) }
         }
-        if st.preview_visible { toggle_preview_action(h, mut st) }
         return
     }
     if ev.kind == gobject.EV_CLOSE_REQUEST && ev.slot == SLOT_EXPORT_DIALOG_CLOSE {
         st.export_dialog = 0u64
         return
     }
+    if ev.kind == gobject.EV_CLOSE_REQUEST && ev.slot == SLOT_UNSAVED_DIALOG_CLOSE {
+        st.unsaved_dialog = 0u64
+        st.pending_action = ""
+        return
+    }
+    if ev.kind == gobject.EV_CLOSE_REQUEST && ev.slot == SLOT_INFO_DIALOG_CLOSE {
+        st.info_dialog = 0u64
+        return
+    }
     if ev.kind == gobject.EV_CLICKED && ev.slot == SLOT_ACTION {
         if text.starts_with("fmt_") {
-            format_action(h.buf, text)
-            update_status(h.status_lbl, h.buf)
+            run_format_command(h, mut st, text.clone())
+        } else if text.starts_with("table_") {
+            Shim.popover_popdown(h.table_pop)
+            let rest = text[6u64..].clone()
+            let parts = rest.split("_")
+            if parts.len() == 2u64 {
+                let rows = try { std.num.parse_u64(parts[0u64].clone())? } catch {
+                    std.Malformed { .. } => 0u64
+                    std.Overflow { .. } => 0u64
+                }
+                let cols = try { std.num.parse_u64(parts[1u64].clone())? } catch {
+                    std.Malformed { .. } => 0u64
+                    std.Overflow { .. } => 0u64
+                }
+                if rows >= 1u64 && cols >= 1u64 && rows <= 5u64 && cols <= 5u64 {
+                    apply_table_size(h, st, rows, cols)
+                }
+            }
+        } else if text == "new" {
+            request_document_action(h, mut st, "new")
         } else if text == "open" {
-            file_dialog_s(h.win, 0i32, "Open Markdown", "", SLOT_FILE_OPEN)
+            file_dialog_at_s(h.win, 0i32, "Open Markdown", "", doc_folder(st.current_path.clone()), SLOT_FILE_OPEN)
         } else if text == "save" {
             let flow = DocFlow { path: st.current_path.clone(), dirty: st.dirty, recovered: false }
             let target = flow_save_path(flow, "")
             if target.is_empty() {
-                file_dialog_s(h.win, 1i32, "Save Markdown", "Untitled.md", SLOT_FILE_SAVE)
+                file_dialog_at_s(h.win, 1i32, "Save Markdown", "Untitled.md", doc_folder(st.current_path.clone()), SLOT_FILE_SAVE)
             } else {
                 let _ = save_to(h, mut st, target)
             }
@@ -1066,12 +1381,14 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
             || text.starts_with("export_fmt_") {
             handle_export_click(h, mut st, text.clone())
         } else if text == "save_as" {
-            let initial = if st.current_path.is_empty() { "Untitled.md" } else { leaf(st.current_path) }
-            file_dialog_s(h.win, 1i32, "Save Markdown As", initial, SLOT_FILE_SAVE_AS)
+            let initial = save_dialog_name(st.current_path.clone())
+            file_dialog_at_s(h.win, 1i32, "Save Markdown As", initial, doc_folder(st.current_path.clone()), SLOT_FILE_SAVE_AS)
         } else if text == "undo" {
             let _ = Shim.buffer_undo(h.buf)
+            update_status(h.status_lbl, h.buf)
         } else if text == "redo" {
             let _ = Shim.buffer_redo(h.buf)
+            update_status(h.status_lbl, h.buf)
         } else if text == "preview" {
             if st.preview_visible {
                 st.preview_dirty = true
@@ -1093,6 +1410,24 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
             close_search(h, mut st)
         } else if text == "recovery_dismiss" {
             Shim.revealer_set_reveal_child(h.recovery_bar, 0i32)
+        } else if text == "info_close" {
+            close_info_dialog(mut st)
+        } else if text == "unsaved_cancel" {
+            st.pending_action = ""
+            close_unsaved_dialog(mut st)
+        } else if text == "unsaved_discard" {
+            close_unsaved_dialog(mut st)
+            run_pending_action(h, mut st)
+        } else if text == "unsaved_save" {
+            close_unsaved_dialog(mut st)
+            let target = st.current_path.clone()
+            if target.is_empty() {
+                file_dialog_at_s(h.win, 1i32, "Save Markdown", "Untitled.md", doc_folder(target), SLOT_FILE_SAVE)
+            } else if save_to(h, mut st, target) {
+                run_pending_action(h, mut st)
+            } else {
+                st.pending_action = ""
+            }
         }
     } else if ev.kind == gobject.EV_TOGGLED && ev.slot == SLOT_ACTION {
         let active = ev.a != 0i64
@@ -1112,6 +1447,15 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
             if active != st.code_mode {
                 st.code_mode_pref = active
                 apply_code_mode(h, mut st, active)
+            }
+        } else if text == "toggle_spell" {
+            if !st.spell_available {
+                Shim.widget_set_action_active(h.spell_btn, 0i32)
+                if active {
+                    toast_s(h.overlay, "Spell checking is unavailable: install libspelling to enable it", 3200u32)
+                }
+            } else if active != st.spell_enabled {
+                set_spell_enabled(h, mut st, active)
             }
         } else if text == "export_opt_standalone" {
             st.export_standalone = active
@@ -1154,24 +1498,32 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
                 open_path(h, mut st, path)
             } else if ev.slot == SLOT_FILE_SAVE || ev.slot == SLOT_FILE_SAVE_AS {
                 let path = text.clone()
-                let _ = save_to(h, mut st, path)
+                if save_to(h, mut st, path) {
+                    run_pending_action(h, mut st)
+                } else {
+                    st.pending_action = ""
+                }
+            } else if ev.slot == SLOT_FILE_IMAGE {
+                complete_image_insert(h, mut st, text.clone())
             } else if ev.slot == SLOT_EXPORT_HTML {
                 let opts = ExportOptions { standalone: true, toc: false, self_contained: true }
-                perform_export(h, st, quick_export_index("html"), text.clone(), opts)
+                perform_export(h, mut st, quick_export_index("html"), text.clone(), opts)
             } else if ev.slot == SLOT_EXPORT_ODT {
                 let opts = ExportOptions { standalone: true, toc: false, self_contained: true }
-                perform_export(h, st, quick_export_index("odt"), text.clone(), opts)
+                perform_export(h, mut st, quick_export_index("odt"), text.clone(), opts)
             } else if ev.slot == SLOT_EXPORT_PDF {
                 let opts = ExportOptions { standalone: true, toc: false, self_contained: true }
-                perform_export(h, st, quick_export_index("pdf"), text.clone(), opts)
+                perform_export(h, mut st, quick_export_index("pdf"), text.clone(), opts)
             } else if ev.slot == SLOT_EXPORT_ADVANCED {
                 let opts = ExportOptions {
                     standalone: st.export_standalone,
                     toc: st.export_toc,
                     self_contained: st.export_self_contained,
                 }
-                perform_export(h, st, st.pending_export_format, text.clone(), opts)
+                perform_export(h, mut st, st.pending_export_format, text.clone(), opts)
             }
+        } else if ev.slot == SLOT_FILE_SAVE || ev.slot == SLOT_FILE_SAVE_AS {
+            st.pending_action = ""
         }
     } else if ev.kind == gobject.EV_TEXT_CHANGED && ev.slot == SLOT_BUFFER {
         handle_text_changed(h, mut st)
@@ -1185,11 +1537,18 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.sys.Stdio.eprintln("griffel: failed to create application")
             return 1u8
         }
+        if Shim.app_is_remote(app) != 0i32 {
+            Shim.app_activate(app)
+            return 0u8
+        }
+        Shim.app_activate(app)
+        let spell_available = Shim.spellcheck_available() != 0i32
         let win = Shim.window_new(app)
         Shim.window_set_default_size(win, 1000i32, 720i32)
         let header = Shim.header_bar_new()
         let title_lbl = label_new_s("New File")
         Shim.header_bar_set_title_widget(header, title_lbl)
+        Shim.header_bar_pack_start(header, action_button_new_s("New", "new"))
         Shim.header_bar_pack_start(header, action_button_new_s("Open", "open"))
         Shim.header_bar_pack_start(header, action_button_new_s("Save", "save"))
         Shim.header_bar_pack_start(header, action_button_new_s("Save As", "save_as"))
@@ -1213,6 +1572,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let focus_btn = toggle_action_new_s("Focus", "focus_mode")
         let hemingway_btn = toggle_action_new_s("Hemingway", "hemingway_mode")
         let code_btn = toggle_action_new_s("Code", "code_mode")
+        let spell_btn = toggle_action_new_s("Spell", "toggle_spell")
+        if spell_available { Shim.widget_set_action_active(spell_btn, 1i32) }
         // Preview layout switcher popover.
         let layout_pop = Shim.popover_new()
         let layout_box = Shim.box_new(1i32, 2i32)
@@ -1230,22 +1591,21 @@ pub fn main() -> u8 needs { std.sys.Host } {
         Shim.header_bar_pack_end(header, focus_btn)
         Shim.header_bar_pack_end(header, hemingway_btn)
         Shim.header_bar_pack_end(header, code_btn)
+        Shim.header_bar_pack_end(header, spell_btn)
         Shim.header_bar_pack_end(header, layout_btn)
         Shim.header_bar_pack_end(header, action_button_new_s("Stats", "stats"))
         Shim.window_set_titlebar(win, header)
 
         let buf = Shim.source_buffer_new()
+        if spell_available { let _ = Shim.spellcheck_attach(buf, 1i32) }
         let view = Shim.source_view_new(buf)
         Shim.source_view_set_margins(view, 72i32, 72i32, 32i32, 32i32)
-        Shim.source_view_set_options(view, 0i32, 0i32, 80i32, 4i32, 2i32)
+        Shim.source_view_set_options(view, 0i32, 0i32, 80i32, 4i32, 0i32)
         let editor_scroll = Shim.scrolled_window_new()
         Shim.scrolled_window_set_child(editor_scroll, view)
         Shim.scrolled_window_set_policy(editor_scroll, 1i32, 1i32)
 
         let web = Shim.web_view_new()
-        // The first HTML load happens only after the view is attached to a
-        // toplevel window (loading before that leaves WebKit blank under
-        // Xvfb/Wayland-less sessions).
         Shim.web_view_set_security(web, 0i32, 1i32)
         Shim.widget_set_expand(web, 1i32, 1i32)
         Shim.widget_set_visible(web, 1i32)
@@ -1275,30 +1635,24 @@ pub fn main() -> u8 needs { std.sys.Host } {
         Shim.box_append(warn_row, unres_btn)
         Shim.box_append(warn_row, res_btn)
         Shim.box_append(warning_page, warn_row)
-        Shim.widget_set_visible(warning_page, 0i32)
 
-        // Preview pane stack: rendered web view or the security warning page.
-        let preview_holder = Shim.box_new(1i32, 0i32)
-        Shim.box_append(preview_holder, web)
-        Shim.box_append(preview_holder, warning_page)
+        // Preview pane: a GtkStack swaps direct children between the web view
+        // and the security warning page. Wrapping WebKitGTK in a GtkBox left
+        // it unpainted under X11/cairo; GtkPaned + GtkStack keep it visible in
+        // the same parent for its whole lifetime (the split is collapsed at
+        // position 1000000 when preview is off).
+        let preview_holder = Shim.stack_new()
+        stack_add_named_s(preview_holder, web, "web")
+        stack_add_named_s(preview_holder, warning_page, "warn")
+        stack_set_visible_child_name_s(preview_holder, "web")
         Shim.widget_set_expand(preview_holder, 1i32, 1i32)
-        Shim.widget_set_visible(preview_holder, 0i32)
+        Shim.widget_set_visible(preview_holder, 1i32)
 
-        // Layout modes: one page per arrangement (editor only / side-by-side /
-        // stacked); windowed mode moves the preview holder to its own window.
-        let content_stack = Shim.stack_new()
-        Shim.widget_set_expand(content_stack, 1i32, 1i32)
-        let editor_page = Shim.box_new(1i32, 0i32)
-        Shim.widget_set_expand(editor_page, 1i32, 1i32)
-        Shim.box_append(editor_page, editor_scroll)
         let hpaned = Shim.paned_new(0i32)
         Shim.paned_set_resize(hpaned, 1i32, 1i32)
-        let vpaned = Shim.paned_new(1i32)
-        Shim.paned_set_resize(vpaned, 1i32, 1i32)
-        stack_add_named_s(content_stack, editor_page, "editor")
-        stack_add_named_s(content_stack, hpaned, "half-width")
-        stack_add_named_s(content_stack, vpaned, "half-height")
-        stack_set_visible_child_name_s(content_stack, "editor")
+        Shim.paned_set_start_child(hpaned, editor_scroll)
+        Shim.paned_set_end_child(hpaned, preview_holder)
+        Shim.paned_set_position(hpaned, 1000000i32)
 
         // Search bar: find row + revealed replace row.
         let find_entry = Shim.entry_new()
@@ -1358,44 +1712,63 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let status_lbl = label_new_s("0 words · 0 characters")
         Shim.label_set_xalign(status_lbl, 1.0f32)
         Shim.widget_set_expand(status_lbl, 1i32, 0i32)
+        let table_pop = Shim.popover_new()
+        let table_box = Shim.box_new(1i32, 4i32)
+        Shim.widget_set_margins(table_box, 8i32, 8i32, 8i32, 8i32)
+        Shim.box_append(table_box, label_new_s("Insert table (rows × columns)"))
+        let tr = 1u64
+        while tr <= 5u64 {
+            let trow = Shim.box_new(0i32, 2i32)
+            let tc = 1u64
+            while tc <= 5u64 {
+                let act = "table_${tr}_${tc}"
+                Shim.box_append(trow, action_button_new_s("${tr}×${tc}", act))
+                tc += 1u64
+            }
+            Shim.box_append(table_box, trow)
+            tr += 1u64
+        }
+        Shim.popover_set_child(table_pop, table_box)
+        let table_btn = Shim.menu_button_new()
+        menu_button_set_label_s(table_btn, "Table")
+        Shim.menu_button_set_popover(table_btn, table_pop)
         let status_box = Shim.box_new(0i32, 4i32)
         Shim.box_append(status_box, action_button_new_s("B", "fmt_bold"))
         Shim.box_append(status_box, action_button_new_s("I", "fmt_italic"))
+        Shim.box_append(status_box, action_button_new_s("S", "fmt_strike"))
         Shim.box_append(status_box, action_button_new_s("H", "fmt_heading"))
-        Shim.box_append(status_box, action_button_new_s("•", "fmt_list"))
-        Shim.box_append(status_box, action_button_new_s("1.", "fmt_list"))
+        Shim.box_append(status_box, action_button_new_s("•", "fmt_bullet"))
+        Shim.box_append(status_box, action_button_new_s("1.", "fmt_numbered"))
+        Shim.box_append(status_box, action_button_new_s("☐", "fmt_checklist"))
         Shim.box_append(status_box, action_button_new_s("\"", "fmt_quote"))
         Shim.box_append(status_box, action_button_new_s("</>", "fmt_code"))
         Shim.box_append(status_box, action_button_new_s("[]", "fmt_link"))
-        Shim.box_append(status_box, action_button_new_s("---", "fmt_rule"))
+        Shim.box_append(status_box, action_button_new_s("Img", "fmt_image"))
+        Shim.box_append(status_box, table_btn)
         Shim.box_append(status_box, status_lbl)
         Shim.widget_set_margins(status_box, 6i32, 6i32, 12i32, 12i32)
 
         let root_box = Shim.box_new(1i32, 0i32)
         Shim.box_append(root_box, search_box)
         Shim.box_append(root_box, recovery_bar)
-        Shim.box_append(root_box, content_stack)
+        Shim.box_append(root_box, hpaned)
         Shim.box_append(root_box, status_box)
-        Shim.widget_set_expand(content_stack, 1i32, 1i32)
+        Shim.widget_set_expand(hpaned, 1i32, 1i32)
         Shim.widget_set_expand(root_box, 1i32, 1i32)
         let overlay = Shim.toast_overlay_new()
         Shim.toast_overlay_set_child(overlay, root_box)
         Shim.window_set_child(win, overlay)
         Shim.window_present(win)
-        Shim.app_activate(app)
+        Shim.widget_grab_focus(view)
 
         let h = Handles {
             win: win,
             buf: buf,
             view: view,
-            web: web,
             warning_page: warning_page,
             preview_holder: preview_holder,
             editor_scroll: editor_scroll,
-            content_stack: content_stack,
-            editor_page: editor_page,
             hpaned: hpaned,
-            vpaned: vpaned,
             overlay: overlay,
             status_lbl: status_lbl,
             title_lbl: title_lbl,
@@ -1413,26 +1786,34 @@ pub fn main() -> u8 needs { std.sys.Host } {
             focus_btn: focus_btn,
             hemingway_btn: hemingway_btn,
             code_btn: code_btn,
+            spell_btn: spell_btn,
             layout_pop: layout_pop,
+            table_pop: table_pop,
             export_pop: export_pop,
             recovery_bar: recovery_bar,
             recovery_lbl: recovery_lbl,
         }
-        let st = AppState {}
+        let st = AppState { spell_available: spell_available, spell_enabled: true, web: web }
         update_title(h, st)
 
         // Startup recovery: restore an autosaved snapshot when present,
         // re-associating the backing file recorded in its `.orig` companion.
+        let had_recovery = false
         match load_snapshot_host() {
             .Some(rec) => {
                 let preview = first_line_preview(rec.text)
                 st.skip_next_change = true
                 buffer_set_text_s(buf, rec.text)
-                let flow = flow_after_recovery(rec.original.clone())
+                Shim.buffer_clear_history(buf)
+                let orig = rec.original.trim().clone()
+                let orig_exists = if orig.is_empty() { true } else {
+                    try { std.sys.Fs.exists(orig.clone())? } catch { std.sys.IoError { .. } => false }
+                }
+                let flow = flow_after_recovery_checked(rec.original.clone(), orig_exists)
                 st.current_path = flow.path.clone()
                 st.dirty = flow.dirty
                 st.security_level = evaluate_security(rec.text.clone(), flow.path.is_empty(), st.security_policy)
-                label_set_text_s(h.recovery_lbl, recovery_banner_text(rec.original.clone()))
+                label_set_text_s(h.recovery_lbl, recovery_banner_text_checked(rec.original.clone(), orig_exists))
                 Shim.revealer_set_reveal_child(h.recovery_bar, 1i32)
                 update_title(h, st)
                 update_status(status_lbl, buf)
@@ -1440,8 +1821,28 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if want_code { apply_code_mode(h, mut st, true) }
                 let toast = if preview.is_empty() { "Recovered unsaved document" } else { "Recovered: ${preview}" }
                 toast_s(overlay, toast, 3000u32)
+                had_recovery = true
             }
             .None => {}
+        }
+
+        // Command-line file argument: open the first existing path.
+        if !had_recovery {
+            let args = std.os.args()
+            let ai = 0u64
+            while ai < args.len() {
+                let arg = args[ai].clone()
+                if !arg.is_empty() && !arg.starts_with("-") {
+                    let exists = try { std.sys.Fs.exists(arg.clone())? } catch { std.sys.IoError { .. } => false }
+                    if exists {
+                        open_path(h, mut st, arg.clone())
+                        break
+                    } else {
+                        std.sys.Stdio.eprintln("griffel: file not found: ${arg}")
+                    }
+                }
+                ai += 1u64
+            }
         }
 
         let ev_buf = Vec.filled<gobject.RawEvent>(64u64, gobject.RawEvent {})
@@ -1463,7 +1864,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 let due = st.last_preview_ms == 0u64 || now >= st.last_preview_ms + 200u64
                 if due { update_preview(h, mut st) }
             }
-            if st.snapshot_dirty && now >= st.last_snapshot_ms + 1000u64 {
+            if st.snapshot_dirty && st.last_snapshot_ms == 0u64 {
+                st.last_snapshot_ms = now
+            }
+            if st.snapshot_dirty && st.last_snapshot_ms != 0u64 && now >= st.last_snapshot_ms + 5000u64 {
                 let snap_text = get_text(buf)
                 if snap_text.trim().is_empty() {
                     delete_snapshot_host()
