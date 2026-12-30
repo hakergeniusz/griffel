@@ -45,6 +45,82 @@ pub fn contains_raw_html(text: str) -> bool {
     false
 }
 
+/// Security level for the current document preview (`03-live-preview.md` §5).
+@derive(Copy, Eq, Show)
+pub enum SecurityLevel {
+    Unrestricted
+    Restricted
+    Ask
+}
+
+/// Global preview security policy preference.
+@derive(Copy, Eq, Show)
+pub enum SecurityPolicy {
+    Ask
+    AlwaysRestricted
+    AlwaysUnrestricted
+}
+
+pub fn parse_security_policy(s: str) -> SecurityPolicy {
+    match s {
+        "always-restricted" => .AlwaysRestricted,
+        "always-unrestricted" => .AlwaysUnrestricted,
+        _ => .Ask,
+    }
+}
+
+/// Decide the preview security level for a loaded document. New unsaved
+/// documents are always unrestricted; under "ask", files containing raw
+/// HTML require an explicit choice and all others preview restricted.
+pub fn evaluate_security(text: str, is_new_document: bool, policy: SecurityPolicy) -> SecurityLevel {
+    match policy {
+        .AlwaysRestricted => .Restricted,
+        .AlwaysUnrestricted => .Unrestricted,
+        .Ask => {
+            if is_new_document { .Unrestricted }
+            else if contains_raw_html(text) { .Ask }
+            else { .Restricted }
+        }
+    }
+}
+
+/// Restricted renders disable raw HTML and JavaScript.
+pub fn security_restricted(level: SecurityLevel) -> bool {
+    level != .Unrestricted
+}
+
+/// Preview panel layout modes (`02-ui-layout.md` §4).
+@derive(Copy, Eq, Show)
+pub enum PreviewMode {
+    FullWidth
+    HalfWidth
+    HalfHeight
+    Windowed
+}
+
+pub fn parse_preview_mode(s: str) -> PreviewMode {
+    match s {
+        "full-width" => .FullWidth,
+        "half-width" => .HalfWidth,
+        "half-height" => .HalfHeight,
+        "windowed" => .Windowed,
+        _ => .HalfWidth,
+    }
+}
+
+pub fn preview_mode_name(m: PreviewMode) -> str {
+    match m {
+        .FullWidth => "full-width",
+        .HalfWidth => "half-width",
+        .HalfHeight => "half-height",
+        .Windowed => "windowed",
+    }
+}
+
+pub fn preview_window_title(path: str) -> str {
+    if path.is_empty() { "New File — Preview" } else { "${leaf(path)} — Preview" }
+}
+
 fn count_byte_run(s: str, at: u64, c: u8) -> u64 {
     let b: [u8] = s
     let k = at
@@ -776,6 +852,40 @@ test "preview_fallback_blocks" {
     let fm = markdown_to_html("---\ntitle: x\n---\n\n# Real")
     assert fm.contains("<h1>Real</h1>")
     assert !fm.contains("title: x")
+}
+
+test "preview_security_policy_and_levels" {
+    let html_doc = "# Title\n\n<div onclick=\"x\">hi</div>"
+    let plain_doc = "# Title\n\nplain text"
+    assert parse_security_policy("ask") == .Ask
+    assert parse_security_policy("always-restricted") == .AlwaysRestricted
+    assert parse_security_policy("always-unrestricted") == .AlwaysUnrestricted
+    assert parse_security_policy("bogus") == .Ask
+    // Ask policy: HTML asks, plain previews restricted, new docs unrestricted.
+    assert evaluate_security(html_doc, false, .Ask) == .Ask
+    assert evaluate_security(plain_doc, false, .Ask) == .Restricted
+    assert evaluate_security(html_doc, true, .Ask) == .Unrestricted
+    // Fixed policies override content.
+    assert evaluate_security(html_doc, false, .AlwaysRestricted) == .Restricted
+    assert evaluate_security(plain_doc, false, .AlwaysUnrestricted) == .Unrestricted
+    assert evaluate_security(html_doc, true, .AlwaysRestricted) == .Restricted
+    assert security_restricted(.Restricted)
+    assert security_restricted(.Ask)
+    assert !security_restricted(.Unrestricted)
+}
+
+test "preview_layout_modes" {
+    assert parse_preview_mode("full-width") == .FullWidth
+    assert parse_preview_mode("half-width") == .HalfWidth
+    assert parse_preview_mode("half-height") == .HalfHeight
+    assert parse_preview_mode("windowed") == .Windowed
+    assert parse_preview_mode("other") == .HalfWidth
+    assert preview_mode_name(.FullWidth) == "full-width"
+    assert preview_mode_name(.HalfWidth) == "half-width"
+    assert preview_mode_name(.HalfHeight) == "half-height"
+    assert preview_mode_name(.Windowed) == "windowed"
+    assert preview_window_title("") == "New File — Preview"
+    assert preview_window_title("/home/u/doc.md") == "doc.md — Preview"
 }
 
 test "preview_page_and_pandoc" {
