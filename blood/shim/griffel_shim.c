@@ -160,6 +160,27 @@ extern GtkWidget *gtk_label_new(const char *text);
 extern void gtk_label_set_text(GtkWidget *label, const char *text);
 extern void gtk_label_set_xalign(GtkWidget *label, float xalign);
 extern void gtk_label_set_ellipsize(GtkWidget *label, int mode);
+extern void gtk_label_set_wrap(GtkWidget *label, gboolean wrap);
+extern void gtk_label_set_justify(GtkWidget *label, int justification);
+extern void gtk_label_set_width_chars(GtkWidget *label, int n_chars);
+extern GtkWidget *gtk_image_new_from_icon_name(const char *icon_name);
+extern void gtk_image_set_pixel_size(GtkWidget *image, int pixel_size);
+extern GtkWidget *gtk_stack_new(void);
+extern void *gtk_stack_add_named(GtkWidget *stack, GtkWidget *child, const char *name);
+extern void gtk_stack_set_visible_child_name(GtkWidget *stack, const char *name);
+extern void gtk_widget_unparent(GtkWidget *widget);
+extern GtkWidget *gtk_widget_get_parent(GtkWidget *widget);
+extern gboolean gtk_widget_get_mapped(GtkWidget *widget);
+extern void gtk_popover_popdown(GtkWidget *popover);
+extern void gtk_menu_button_set_label(GtkWidget *menu_button, const char *label);
+extern GtkWidget *gtk_window_new(void);
+extern void gtk_window_set_modal(GtkWindow *window, gboolean modal);
+extern void gtk_window_set_transient_for(GtkWindow *window, GtkWindow *parent);
+extern void gtk_text_buffer_get_end_iter(GtkTextBuffer *buf, GtkTextIter *iter);
+extern gboolean gtk_text_iter_forward_chars(GtkTextIter *iter, int count);
+typedef unsigned int gr_gunichar;
+extern gr_gunichar gdk_keyval_to_unicode(unsigned int keyval);
+extern int g_unichar_to_utf8(gr_gunichar c, char *outbuf);
 extern GtkWidget *gtk_button_new_with_label(const char *label);
 extern GtkWidget *gtk_button_new_from_icon_name(const char *icon_name);
 extern void gtk_button_set_label(GtkWidget *button, const char *label);
@@ -315,6 +336,12 @@ enum {
     GR_SLOT_FILE_OPEN = 40u,
     GR_SLOT_FILE_SAVE = 41u,
     GR_SLOT_FILE_SAVE_AS = 42u,
+    GR_SLOT_EXPORT_HTML = 43u,
+    GR_SLOT_EXPORT_ODT = 44u,
+    GR_SLOT_EXPORT_PDF = 45u,
+    GR_SLOT_EXPORT_ADVANCED = 46u,
+    GR_SLOT_EXPORT_DIALOG_CLOSE = 47u,
+    GR_SLOT_PREVIEW_WIN_CLOSE = 48u,
     GR_SLOT_SEARCH_ENTRY = 20u,
     GR_SLOT_REPLACE_ENTRY = 21u,
     GR_SLOT_SEARCH_ACTIVATE = 22u,
@@ -371,8 +398,9 @@ static void gr_app_activate_cb(GtkApplication *app, gpointer data) {
 }
 
 static gboolean gr_win_close_cb(GtkWidget *win, gpointer data) {
-    (void)win; (void)data;
-    gr_emit(GR_EV_CLOSE_REQUEST, GR_SLOT_WIN_CLOSE, 0, 0, NULL);
+    (void)win;
+    uint32_t slot = data ? (uint32_t)(uintptr_t)data : GR_SLOT_WIN_CLOSE;
+    gr_emit(GR_EV_CLOSE_REQUEST, slot, 0, 0, NULL);
     return 0;
 }
 
@@ -400,10 +428,10 @@ static void gr_file_cb(gpointer source, gpointer result, gpointer data) {
     uint32_t slot = (uint32_t)(uintptr_t)data;
     GFile *file = NULL;
     GError *err = NULL;
-    if (slot == GR_SLOT_FILE_SAVE || slot == GR_SLOT_FILE_SAVE_AS) {
-        file = gtk_file_dialog_save_finish((GtkFileDialog *)source, result, &err);
-    } else {
+    if (slot == GR_SLOT_FILE_OPEN) {
         file = gtk_file_dialog_open_finish((GtkFileDialog *)source, result, &err);
+    } else {
+        file = gtk_file_dialog_save_finish((GtkFileDialog *)source, result, &err);
     }
     if (err) g_error_free(err);
     char *path = file ? g_file_get_path(file) : NULL;
@@ -509,6 +537,20 @@ void gr_window_fullscreen(uint64_t win) {
 void gr_window_unfullscreen(uint64_t win) {
     if (win) gtk_window_unfullscreen((GtkWindow *)(uintptr_t)win);
 }
+uint64_t gr_aux_window_new(uint64_t parent, const uint8_t *p, size_t n, int32_t w, int32_t h,
+                           uint32_t close_slot, int32_t modal) {
+    GtkWidget *win = gtk_window_new();
+    if (!win) return 0u;
+    char *title = gr_str(p, n);
+    gtk_window_set_title((GtkWindow *)(uintptr_t)win, title ? title : "");
+    free(title);
+    gtk_window_set_default_size((GtkWindow *)(uintptr_t)win, w, h);
+    if (parent) gtk_window_set_transient_for((GtkWindow *)(uintptr_t)win, (GtkWindow *)(uintptr_t)parent);
+    if (modal) gtk_window_set_modal((GtkWindow *)(uintptr_t)win, 1);
+    g_signal_connect_data(win, "close-request", (GCallback)gr_win_close_cb,
+                          (gpointer)(uintptr_t)close_slot, NULL, 0);
+    return (uint64_t)(uintptr_t)win;
+}
 
 void gr_css_load(const uint8_t *p, size_t n) {
     char *css = gr_str(p, n);
@@ -595,6 +637,22 @@ void gr_label_set_xalign(uint64_t lbl, float align) {
 void gr_label_set_ellipsize(uint64_t lbl, int32_t mode) {
     if (lbl) gtk_label_set_ellipsize((GtkWidget *)(uintptr_t)lbl, mode);
 }
+void gr_label_set_wrap(uint64_t lbl, int32_t wrap) {
+    if (lbl) gtk_label_set_wrap((GtkWidget *)(uintptr_t)lbl, wrap != 0);
+}
+void gr_label_set_justify(uint64_t lbl, int32_t justify) {
+    if (lbl) gtk_label_set_justify((GtkWidget *)(uintptr_t)lbl, justify);
+}
+void gr_label_set_width_chars(uint64_t lbl, int32_t chars) {
+    if (lbl) gtk_label_set_width_chars((GtkWidget *)(uintptr_t)lbl, chars);
+}
+uint64_t gr_image_new(const uint8_t *p, size_t n, int32_t pixel_size) {
+    char *s = gr_str(p, n);
+    GtkWidget *w = gtk_image_new_from_icon_name(s ? s : "");
+    if (w && pixel_size > 0) gtk_image_set_pixel_size(w, pixel_size);
+    free(s);
+    return (uint64_t)(uintptr_t)w;
+}
 
 uint64_t gr_button_new(const uint8_t *p, size_t n) {
     char *s = gr_str(p, n);
@@ -667,6 +725,35 @@ uint64_t gr_menu_button_new(void) {
 }
 void gr_menu_button_set_popover(uint64_t mb, uint64_t pop) {
     if (mb) gtk_menu_button_set_popover((GtkWidget *)(uintptr_t)mb, (GtkWidget *)(uintptr_t)pop);
+}
+void gr_menu_button_set_label(uint64_t mb, const uint8_t *p, size_t n) {
+    if (!mb) return;
+    char *s = gr_str(p, n);
+    gtk_menu_button_set_label((GtkWidget *)(uintptr_t)mb, s ? s : "");
+    free(s);
+}
+void gr_popover_popdown(uint64_t pop) {
+    if (pop) gtk_popover_popdown((GtkWidget *)(uintptr_t)pop);
+}
+uint64_t gr_stack_new(void) {
+    return (uint64_t)(uintptr_t)gtk_stack_new();
+}
+void gr_stack_add_named(uint64_t stack, uint64_t child, const uint8_t *p, size_t n) {
+    if (!stack || !child) return;
+    char *s = gr_str(p, n);
+    gtk_stack_add_named((GtkWidget *)(uintptr_t)stack, (GtkWidget *)(uintptr_t)child, s ? s : "");
+    free(s);
+}
+void gr_stack_set_visible_child_name(uint64_t stack, const uint8_t *p, size_t n) {
+    if (!stack) return;
+    char *s = gr_str(p, n);
+    gtk_stack_set_visible_child_name((GtkWidget *)(uintptr_t)stack, s ? s : "");
+    free(s);
+}
+void gr_widget_detach(uint64_t w) {
+    if (!w) return;
+    GtkWidget *x = (GtkWidget *)(uintptr_t)w;
+    if (gtk_widget_get_parent(x)) gtk_widget_unparent(x);
 }
 void gr_popover_set_action_active(uint64_t pop, const uint8_t *act, size_t an, int32_t active) {
     if (!pop) return;
@@ -763,6 +850,9 @@ void gr_widget_set_visible(uint64_t w, int32_t vis) {
 int32_t gr_widget_get_visible(uint64_t w) {
     return (w && gtk_widget_get_visible((GtkWidget *)(uintptr_t)w)) ? 1 : 0;
 }
+int32_t gr_widget_get_mapped(uint64_t w) {
+    return (w && gtk_widget_get_mapped((GtkWidget *)(uintptr_t)w)) ? 1 : 0;
+}
 void gr_widget_set_sensitive(uint64_t w, int32_t sens) {
     if (w) gtk_widget_set_sensitive((GtkWidget *)(uintptr_t)w, sens != 0);
 }
@@ -855,9 +945,11 @@ static gboolean gr_view_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
     if (hemingway) {
         gboolean blocked = 0;
         if (keyval == 0xff08u || keyval == 0xffffu) blocked = 1;
-        else if (keyval == 0xff09u && shift_down) blocked = 1;
+        else if ((keyval == 0xff09u && shift_down) || keyval == 0xfe20u) blocked = 1;
         else if (has_sel) {
-            if (ctrl_down && (keyval == 'v' || keyval == 'V' || keyval == 'x' || keyval == 'X')) {
+            if (keyval == 0xff0du || keyval == 0xff8du) {
+                blocked = 1;
+            } else if (ctrl_down && (keyval == 'v' || keyval == 'V' || keyval == 'x' || keyval == 'X')) {
                 blocked = 1;
             } else if (!ctrl_down && !alt_down && keyval >= 0x20u && keyval != 0x7fu) {
                 if (keyval < 0x100u || keyval == 0xff0du || keyval == 0xff8du || keyval == 0xff09u) {
@@ -868,6 +960,42 @@ static gboolean gr_view_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
         if (blocked) {
             gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 1, (int64_t)keyval, NULL);
             return 1;
+        }
+    }
+    /* Clipboard and shortcut combinations fall through to GTK / the
+       window shortcut controller. */
+    if (ctrl_down || alt_down) return 0;
+    /* Editing policy is decided in Blood with the pure helpers in
+       editing.blood; consume the key here and let the event loop apply it
+       in order (all printable keys are routed the same way so fast typing
+       cannot reorder characters around an intercepted one). */
+    if (keyval == 0xff0du || keyval == 0xff8du) {
+        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 21, (int64_t)keyval, NULL);
+        return 1;
+    }
+    if (keyval == 0xff09u) {
+        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, shift_down ? 23 : 22, (int64_t)keyval, NULL);
+        return 1;
+    }
+    if (keyval == 0xfe20u) {
+        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 23, (int64_t)keyval, NULL);
+        return 1;
+    }
+    if (keyval == 0xff08u) {
+        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 24, (int64_t)keyval, NULL);
+        return 1;
+    }
+    if (keyval >= 0x20u && keyval != 0x7fu && !(keyval >= 0x7fu && keyval < 0xa0u)
+        && !(keyval >= 0xff00u && keyval <= 0xfffeu)) {
+        gr_gunichar uc = gdk_keyval_to_unicode(keyval);
+        if (uc != 0u) {
+            char ubuf[8];
+            memset(ubuf, 0, sizeof(ubuf));
+            int n = g_unichar_to_utf8(uc, ubuf);
+            if (n > 0) {
+                gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 20, (int64_t)keyval, ubuf);
+                return 1;
+            }
         }
     }
     return 0;
@@ -1098,6 +1226,44 @@ size_t gr_buffer_get_line_text(uint64_t buf, int32_t line, uint8_t *out, size_t 
     size_t n = gr_copy_out(t, out, cap);
     if (t) g_free(t);
     return n;
+}
+void gr_buffer_replace_line(uint64_t buf, int32_t line, const uint8_t *p, size_t n) {
+    if (!buf) return;
+    GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
+    GtkTextIter s, e;
+    gtk_text_buffer_get_iter_at_offset(b, &s, 0);
+    if (!gtk_text_iter_set_line(&s, line)) return;
+    e = s;
+    if (!gtk_text_iter_ends_line(&e)) gtk_text_iter_forward_to_line_end(&e);
+    char *t = gr_str(p, n);
+    gtk_text_buffer_begin_user_action(b);
+    gtk_text_buffer_delete(b, &s, &e);
+    if (t && t[0]) gtk_text_buffer_insert(b, &s, t, (int)strlen(t));
+    gtk_text_buffer_end_user_action(b);
+    free(t);
+}
+void gr_buffer_delete_line(uint64_t buf, int32_t line) {
+    if (!buf) return;
+    GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
+    GtkTextIter s, e;
+    gtk_text_buffer_get_iter_at_offset(b, &s, 0);
+    if (!gtk_text_iter_set_line(&s, line)) return;
+    gtk_text_buffer_get_iter_at_offset(b, &e, 0);
+    if (!gtk_text_iter_set_line(&e, line + 1)) {
+        gtk_text_buffer_get_end_iter(b, &e);
+    }
+    gtk_text_buffer_begin_user_action(b);
+    gtk_text_buffer_delete(b, &s, &e);
+    gtk_text_buffer_end_user_action(b);
+}
+void gr_buffer_set_cursor_line_col(uint64_t buf, int32_t line, int32_t col) {
+    if (!buf) return;
+    GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
+    GtkTextIter it;
+    gtk_text_buffer_get_iter_at_offset(b, &it, 0);
+    if (!gtk_text_iter_set_line(&it, line)) return;
+    if (col > 0) gtk_text_iter_forward_chars(&it, col);
+    gtk_text_buffer_place_cursor(b, &it);
 }
 int32_t gr_buffer_undo(uint64_t buf) {
     return (buf && gtk_text_buffer_undo((GtkTextBuffer *)(uintptr_t)buf)) ? 1 : 0;

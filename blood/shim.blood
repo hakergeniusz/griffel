@@ -42,6 +42,10 @@ pub extern service Shim {
     fn label_set_text(lbl: u64, text: [u8]) = "gr_label_set_text"
     fn label_set_xalign(lbl: u64, align: f32) = "gr_label_set_xalign"
     fn label_set_ellipsize(lbl: u64, mode: i32) = "gr_label_set_ellipsize"
+    fn label_set_wrap(lbl: u64, wrap: i32) = "gr_label_set_wrap"
+    fn label_set_justify(lbl: u64, justify: i32) = "gr_label_set_justify"
+    fn label_set_width_chars(lbl: u64, chars: i32) = "gr_label_set_width_chars"
+    fn image_new(icon: [u8], pixel_size: i32) -> u64 = "gr_image_new"
     fn button_new(label: [u8]) -> u64 = "gr_button_new"
     fn icon_button_new(icon: [u8]) -> u64 = "gr_icon_button_new"
     fn button_set_label(btn: u64, label: [u8]) = "gr_button_set_label"
@@ -57,6 +61,13 @@ pub extern service Shim {
     fn popover_set_action_label(pop: u64, action: [u8], label: [u8]) = "gr_popover_set_action_label"
     fn menu_button_new() -> u64 = "gr_menu_button_new"
     fn menu_button_set_popover(mb: u64, pop: u64) = "gr_menu_button_set_popover"
+    fn menu_button_set_label(mb: u64, label: [u8]) = "gr_menu_button_set_label"
+    fn popover_popdown(pop: u64) = "gr_popover_popdown"
+    fn stack_new() -> u64 = "gr_stack_new"
+    fn stack_add_named(stack: u64, child: u64, name: [u8]) = "gr_stack_add_named"
+    fn stack_set_visible_child_name(stack: u64, name: [u8]) = "gr_stack_set_visible_child_name"
+    fn widget_detach(w: u64) = "gr_widget_detach"
+    fn aux_window_new(parent: u64, title: [u8], w: i32, h: i32, close_slot: u32, modal: i32) -> u64 = "gr_aux_window_new"
     fn revealer_new() -> u64 = "gr_revealer_new"
     fn revealer_set_child(r: u64, child: u64) = "gr_revealer_set_child"
     fn revealer_set_reveal_child(r: u64, reveal: i32) = "gr_revealer_set_reveal_child"
@@ -73,6 +84,7 @@ pub extern service Shim {
     fn widget_connect_click(w: u64, slot: u32) = "gr_widget_connect_click"
     fn widget_set_visible(w: u64, vis: i32) = "gr_widget_set_visible"
     fn widget_get_visible(w: u64) -> i32 = "gr_widget_get_visible"
+    fn widget_get_mapped(w: u64) -> i32 = "gr_widget_get_mapped"
     fn widget_set_sensitive(w: u64, sens: i32) = "gr_widget_set_sensitive"
     fn widget_grab_focus(w: u64) = "gr_widget_grab_focus"
     fn widget_add_css_class(w: u64, cls: [u8]) = "gr_widget_add_css_class"
@@ -105,6 +117,9 @@ pub extern service Shim {
     fn buffer_get_line_at_cursor(buf: u64) -> i32 = "gr_buffer_get_line_at_cursor"
     fn buffer_get_column_at_cursor(buf: u64) -> i32 = "gr_buffer_get_column_at_cursor"
     fn buffer_get_line_text(buf: u64, line: i32, mut out: [u8]) -> u64 = "gr_buffer_get_line_text"
+    fn buffer_replace_line(buf: u64, line: i32, text: [u8]) = "gr_buffer_replace_line"
+    fn buffer_delete_line(buf: u64, line: i32) = "gr_buffer_delete_line"
+    fn buffer_set_cursor_line_col(buf: u64, line: i32, col: i32) = "gr_buffer_set_cursor_line_col"
     fn buffer_undo(buf: u64) -> i32 = "gr_buffer_undo"
     fn buffer_redo(buf: u64) -> i32 = "gr_buffer_redo"
     fn buffer_dim_range(buf: u64, start: i32, end: i32, dim: i32) = "gr_buffer_dim_range"
@@ -204,4 +219,44 @@ pub fn buffer_dim_outside_s(buf: u64, start: i32, end: i32, active: i32) needs {
 pub fn entry_set_text_s(e: u64, text: str) needs { Shim } {
     let b = std.bytes.of_str(text)
     Shim.entry_set_text(e, b.view_of())
+}
+
+pub fn image_new_s(icon: str, pixel_size: i32) -> u64 needs { Shim } {
+    let b = std.bytes.of_str(icon)
+    Shim.image_new(b.view_of(), pixel_size)
+}
+
+pub fn stack_add_named_s(stack: u64, child: u64, name: str) needs { Shim } {
+    let b = std.bytes.of_str(name)
+    Shim.stack_add_named(stack, child, b.view_of())
+}
+
+pub fn stack_set_visible_child_name_s(stack: u64, name: str) needs { Shim } {
+    let b = std.bytes.of_str(name)
+    Shim.stack_set_visible_child_name(stack, b.view_of())
+}
+
+pub fn menu_button_set_label_s(mb: u64, label: str) needs { Shim } {
+    let b = std.bytes.of_str(label)
+    Shim.menu_button_set_label(mb, b.view_of())
+}
+
+pub fn aux_window_new_s(parent: u64, title: str, w: i32, h: i32, close_slot: u32, modal: i32) -> u64 needs { Shim } {
+    let b = std.bytes.of_str(title)
+    Shim.aux_window_new(parent, b.view_of(), w, h, close_slot, modal)
+}
+
+pub fn buffer_replace_line_s(buf: u64, line: i32, text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.buffer_replace_line(buf, line, b.view_of())
+}
+
+pub fn clipboard_set_s(text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    let _ = Shim.clipboard_set(b.view_of())
+}
+
+pub fn widget_add_css_class_s(w: u64, cls: str) needs { Shim } {
+    let b = std.bytes.of_str(cls)
+    Shim.widget_add_css_class(w, b.view_of())
 }

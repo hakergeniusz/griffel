@@ -59,6 +59,43 @@ pub fn first_line_preview(text: str) -> str {
     ""
 }
 
+/// UI-facing document association state. Recovery and open/save flows
+/// update this so a recovered document's backing file (the `.orig`
+/// companion path) stays re-associated until the user saves it.
+@derive(Eq, Show)
+pub struct DocFlow {
+    pub path: str = ""
+    pub dirty: bool = false
+    pub recovered: bool = false
+}
+
+pub fn flow_after_recovery(original: str) -> DocFlow {
+    DocFlow { path: original.trim().clone(), dirty: true, recovered: true }
+}
+
+pub fn flow_after_open(path: str) -> DocFlow {
+    DocFlow { path: path.clone(), dirty: false, recovered: false }
+}
+
+/// Save target: keep the current (possibly recovered original) path when no
+/// new path was chosen, otherwise adopt the chosen Save As path.
+pub fn flow_save_path(flow: DocFlow, chosen: str) -> str {
+    if chosen.is_empty() { flow.path.clone() } else { chosen.clone() }
+}
+
+pub fn flow_after_save(path: str) -> DocFlow {
+    DocFlow { path: path.clone(), dirty: false, recovered: false }
+}
+
+pub fn recovery_banner_text(original: str) -> str {
+    let p = original.trim()
+    if p.is_empty() {
+        "Recovered unsaved document from an autosave snapshot"
+    } else {
+        "Recovered unsaved changes for ${leaf(p)} — Save writes to the original file"
+    }
+}
+
 pub fn snapshot_dir_host() -> str needs { std.sys.Env } {
     let xdg = std.sys.Env.var("XDG_STATE_HOME")
     let home = std.sys.Env.var("HOME")
@@ -175,6 +212,23 @@ test "recovery_paths_and_preview" {
     assert std.text.char_count(preview) == 80u64
 }
 
+test "recovery_ui_flow_reassociation" {
+    assert flow_after_recovery("  /tmp/doc.md \n") == DocFlow { path: "/tmp/doc.md", dirty: true, recovered: true }
+    assert flow_after_recovery("") == DocFlow { path: "", dirty: true, recovered: true }
+    assert flow_after_open("/tmp/open.md") == DocFlow { path: "/tmp/open.md", dirty: false, recovered: false }
+    let rec = flow_after_recovery("/tmp/doc.md")
+    // Saving a recovered document without Save As writes to its .orig path.
+    assert flow_save_path(rec, "") == "/tmp/doc.md"
+    // Save As adopts the chosen path instead.
+    assert flow_save_path(rec, "/tmp/copy.md") == "/tmp/copy.md"
+    let saved = flow_after_save(flow_save_path(rec, ""))
+    assert saved == DocFlow { path: "/tmp/doc.md", dirty: false, recovered: false }
+    assert recovery_banner_text("") == "Recovered unsaved document from an autosave snapshot"
+    let banner = recovery_banner_text("/home/u/notes/todo.md")
+    assert banner.contains("todo.md")
+    assert banner.contains("original file")
+}
+
 test "recovery_roundtrip" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("griffel-recovery-")?
@@ -202,5 +256,33 @@ test "recovery_roundtrip" {
         // Empty content is never snapshotted.
         assert !write_snapshot_in(base, "   \n", "/home/u/doc.md")
         assert load_snapshot_in(base) is .None
+    }
+}
+
+test "recovery_reassociates_original_file" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("griffel-recover-flow-")?
+        defer td.close_quiet()
+        let base = td.path()
+        let doc = std.path.join(base, "doc.md")
+        assert write_file_text(doc, "old body")
+        assert write_snapshot_in(base, "new recovered body", doc)
+        match load_snapshot_in(base) {
+            .Some(rec) => {
+                let flow = flow_after_recovery(rec.original)
+                assert flow.path == doc
+                // Saving a recovered document writes back to its original
+                // (`.orig`) path and removes the snapshot + companion.
+                let target = flow_save_path(flow, "")
+                assert write_file_text(target, rec.text)
+                delete_snapshot_in(base)
+                match read_file_text(doc) {
+                    .Ok(t) => assert t == "new recovered body"
+                    .Err(_) => assert false
+                }
+                assert load_snapshot_in(base) is .None
+            }
+            .None => assert false
+        }
     }
 }

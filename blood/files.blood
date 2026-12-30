@@ -47,6 +47,48 @@ pub fn leaf(path: str) -> str {
     path[slash + 1u64..path.len()].clone()
 }
 
+/// File name without its final extension (used for export dialog names).
+pub fn doc_stem(path: str) -> str {
+    let name = leaf(path)
+    let dot = name.rfind(".") ?? return name
+    if dot == 0u64 { name.clone() } else { name[0u64..dot].clone() }
+}
+
+fn code_extension(e: str) -> bool {
+    match e {
+        "py" | "pyi" | "rs" | "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx"
+        | "js" | "mjs" | "cjs" | "ts" | "tsx" | "java" | "go" | "rb" | "php" | "swift"
+        | "kt" | "kts" | "cs" | "sh" | "bash" | "zsh" | "lua" | "pl" | "pm" | "sql"
+        | "css" | "json" | "yaml" | "yml" | "toml" | "xml" | "ini" | "mk" => true,
+        _ => false,
+    }
+}
+
+/// Whether a path names a source-code file (opens in Code Mode, no
+/// Markdown preview).
+pub fn is_code_file_path(path: str) -> bool {
+    let name = std.text.ascii_lower_str(leaf(path))
+    if name == "dockerfile" || name == "makefile" { return true }
+    let dot = name.rfind(".") ?? return false
+    if dot + 1u64 >= name.len() { return false }
+    code_extension(name[dot + 1u64..].clone())
+}
+
+test "file_path_helpers" {
+    assert leaf("/home/u/notes/todo.md") == "todo.md"
+    assert leaf("todo.md") == "todo.md"
+    assert doc_stem("/home/u/notes/todo.md") == "todo"
+    assert doc_stem("archive.tar.gz") == "archive.tar"
+    assert doc_stem("README") == "README"
+    assert doc_stem(".hidden") == ".hidden"
+    assert is_code_file_path("/tmp/main.rs")
+    assert is_code_file_path("/tmp/Dockerfile")
+    assert is_code_file_path("/tmp/notes/script.SH")
+    assert !is_code_file_path("/tmp/notes/todo.md")
+    assert !is_code_file_path("/tmp/makefile.md")
+    assert !is_code_file_path("/tmp/README")
+}
+
 /// Backwards-compatible entry point: safe fallback Markdown conversion.
 pub fn preview_html(text: str) -> str {
     preview_page(markdown_to_html(text), false)

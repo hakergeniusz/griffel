@@ -524,6 +524,28 @@ test "list_outdent" {
         _ => assert false
     }
     assert outdent("no marker", 5u64, []) == .Noop
+    // Shift+Tab adopts the bullet of the nearest outer list line.
+    match outdent("  * item", 8u64, ["- outer"]) {
+        .Rewritten { line, col } => {
+            assert line == "- item"
+            assert col == 6u64
+        }
+        _ => assert false
+    }
+    // Numbered items keep their delimiter and number when outdented.
+    match outdent("  2) item", 6u64, []) {
+        .Rewritten { line, col } => {
+            assert line == "2) item"
+            assert col == 4u64
+        }
+        _ => assert false
+    }
+    assert outdent("x\ty", 2u64, []) == .RemoveTabBefore
+    assert outdent("xy", 2u64, []) == .Noop
+    assert continuation("1) x") == .Some(.Prefix { text: "2) " })
+    assert indent_empty_item("  + ") == .Some("  \t- ")
+    assert code_empty_pair("'", "'")
+    assert code_should_pair("(", "`") == false
 }
 
 test "formatting_decisions" {
