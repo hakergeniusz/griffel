@@ -16,6 +16,15 @@ typedef void (*GCallback)(void);
 typedef void (*GAsyncReadyCallback)(gpointer, gpointer, gpointer);
 typedef struct _GError GError;
 extern void g_error_free(GError *error);
+extern void *g_module_open(const char *file_name, int flags);
+extern int g_module_symbol(void *module, const char *symbol_name, void **symbol);
+extern unsigned int g_log_set_handler(const char *log_domain, unsigned int log_levels,
+                                      void (*log_func)(const char *domain, unsigned int level,
+                                                       const char *message, void *user_data),
+                                      void *user_data);
+extern unsigned int g_log_set_always_fatal(unsigned int fatal_mask);
+extern unsigned int g_list_model_get_n_items(gpointer model);
+extern gpointer g_list_model_get_item(gpointer model, unsigned int position);
 typedef struct _GCancellable GCancellable;
 typedef struct _GFile GFile;
 typedef struct _GSettings GSettings;
@@ -106,10 +115,12 @@ extern void webkit_web_view_load_html(WebKitWebView *view, const char *content, 
 extern void webkit_web_view_reload(WebKitWebView *view);
 
 extern gboolean g_application_register(gpointer app, GCancellable *c, GError **err);
+extern int g_application_get_is_remote(gpointer app);
 extern void g_application_hold(gpointer app);
 extern void g_application_release(gpointer app);
 extern void g_application_activate(gpointer app);
 extern void g_object_unref(gpointer obj);
+extern gpointer g_object_ref(gpointer obj);
 extern void g_object_set(gpointer obj, const char *name, ...);
 extern void g_object_set_data_full(gpointer obj, const char *key, gpointer data, void (*destroy)(gpointer));
 extern gpointer g_object_get_data(gpointer obj, const char *key);
@@ -208,6 +219,7 @@ extern void gtk_editable_set_text(GtkWidget *editable, const char *text);
 extern const char *gtk_editable_get_text(GtkWidget *editable);
 
 extern void gtk_widget_set_visible(GtkWidget *w, gboolean visible);
+extern void gtk_orientable_set_orientation(GtkWidget *orientable, int orientation);
 extern gboolean gtk_widget_get_visible(GtkWidget *w);
 extern void gtk_widget_set_sensitive(GtkWidget *w, gboolean sensitive);
 extern gboolean gtk_widget_grab_focus(GtkWidget *w);
@@ -272,6 +284,8 @@ extern void gtk_text_buffer_get_text(GtkTextBuffer *buf, const GtkTextIter *star
                                      const GtkTextIter *end, gboolean include_hidden);
 extern char *gtk_text_buffer_get_text_alloc(GtkTextBuffer *buf); /* unused placeholder */
 extern void gtk_text_buffer_set_text(GtkTextBuffer *buf, const char *text, int len);
+extern void gtk_text_buffer_begin_irreversible_action(GtkTextBuffer *buf);
+extern void gtk_text_buffer_end_irreversible_action(GtkTextBuffer *buf);
 extern int gtk_text_buffer_get_char_count(GtkTextBuffer *buf);
 extern int gtk_text_buffer_get_line_count(GtkTextBuffer *buf);
 extern int gtk_text_buffer_get_start_iter_offset(GtkTextBuffer *buf); /* unused placeholder */
@@ -294,8 +308,8 @@ extern void gtk_text_view_set_indent(GtkWidget *view, int indent);
 extern int gtk_text_iter_get_offset(const GtkTextIter *iter);
 extern int gtk_text_iter_get_line(const GtkTextIter *iter);
 extern int gtk_text_iter_get_line_offset(const GtkTextIter *iter);
-extern gboolean gtk_text_iter_set_offset(GtkTextIter *iter, int offset);
-extern gboolean gtk_text_iter_set_line(GtkTextIter *iter, int line);
+extern void gtk_text_iter_set_offset(GtkTextIter *iter, int offset);
+extern void gtk_text_iter_set_line(GtkTextIter *iter, int line);
 extern gboolean gtk_text_iter_ends_line(const GtkTextIter *iter);
 extern gboolean gtk_text_iter_forward_to_line_end(GtkTextIter *iter);
 extern char *gtk_text_iter_get_text(const GtkTextIter *start, const GtkTextIter *end);
@@ -304,6 +318,7 @@ extern GtkFileDialog *gtk_file_dialog_new(void);
 extern void gtk_file_dialog_set_title(GtkFileDialog *self, const char *title);
 extern void gtk_file_dialog_set_initial_name(GtkFileDialog *self, const char *name);
 extern void gtk_file_dialog_set_initial_file(GtkFileDialog *self, GFile *file);
+extern void gtk_file_dialog_set_initial_folder(GtkFileDialog *self, GFile *file);
 extern void gtk_file_dialog_open(GtkFileDialog *self, GtkWindow *parent, GCancellable *c,
                                  GAsyncReadyCallback cb, gpointer data);
 extern GFile *gtk_file_dialog_open_finish(GtkFileDialog *self, gpointer result, GError **error);
@@ -342,6 +357,9 @@ enum {
     GR_SLOT_EXPORT_ADVANCED = 46u,
     GR_SLOT_EXPORT_DIALOG_CLOSE = 47u,
     GR_SLOT_PREVIEW_WIN_CLOSE = 48u,
+    GR_SLOT_FILE_IMAGE = 49u,
+    GR_SLOT_UNSAVED_DIALOG_CLOSE = 50u,
+    GR_SLOT_INFO_DIALOG_CLOSE = 51u,
     GR_SLOT_SEARCH_ENTRY = 20u,
     GR_SLOT_REPLACE_ENTRY = 21u,
     GR_SLOT_SEARCH_ACTIVATE = 22u,
@@ -398,8 +416,13 @@ static void gr_app_activate_cb(GtkApplication *app, gpointer data) {
 }
 
 static gboolean gr_win_close_cb(GtkWidget *win, gpointer data) {
-    (void)win;
     uint32_t slot = data ? (uint32_t)(uintptr_t)data : GR_SLOT_WIN_CLOSE;
+    if (slot == GR_SLOT_WIN_CLOSE) {
+        if (g_object_get_data((gpointer)win, "gr-allow-close")) return 0;
+        /* Let Blood run the unsaved-changes guard before closing. */
+        gr_emit(GR_EV_CLOSE_REQUEST, slot, 0, 0, NULL);
+        return 1;
+    }
     gr_emit(GR_EV_CLOSE_REQUEST, slot, 0, 0, NULL);
     return 0;
 }
@@ -428,7 +451,7 @@ static void gr_file_cb(gpointer source, gpointer result, gpointer data) {
     uint32_t slot = (uint32_t)(uintptr_t)data;
     GFile *file = NULL;
     GError *err = NULL;
-    if (slot == GR_SLOT_FILE_OPEN) {
+    if (slot == GR_SLOT_FILE_OPEN || slot == GR_SLOT_FILE_IMAGE) {
         file = gtk_file_dialog_open_finish((GtkFileDialog *)source, result, &err);
     } else {
         file = gtk_file_dialog_save_finish((GtkFileDialog *)source, result, &err);
@@ -466,8 +489,12 @@ uint64_t gr_app_new(const uint8_t *id_ptr, size_t id_len) {
         g_object_unref(app);
         return 0u;
     }
-    g_application_hold(app);
+    if (!g_application_get_is_remote(app)) g_application_hold(app);
     return (uint64_t)(uintptr_t)app;
+}
+
+int32_t gr_app_is_remote(uint64_t app) {
+    return (app && g_application_get_is_remote((gpointer)(uintptr_t)app)) ? 1 : 0;
 }
 
 void gr_app_activate(uint64_t app) {
@@ -511,7 +538,9 @@ void gr_window_present(uint64_t win) {
     if (win) gtk_window_present((GtkWindow *)(uintptr_t)win);
 }
 void gr_window_close(uint64_t win) {
-    if (win) gtk_window_close((GtkWindow *)(uintptr_t)win);
+    if (!win) return;
+    g_object_set_data((gpointer)(uintptr_t)win, "gr-allow-close", (gpointer)1);
+    gtk_window_close((GtkWindow *)(uintptr_t)win);
 }
 int32_t gr_window_get_width(uint64_t win) {
     return win ? gtk_widget_get_width((GtkWidget *)(uintptr_t)win) : 0;
@@ -753,7 +782,15 @@ void gr_stack_set_visible_child_name(uint64_t stack, const uint8_t *p, size_t n)
 void gr_widget_detach(uint64_t w) {
     if (!w) return;
     GtkWidget *x = (GtkWidget *)(uintptr_t)w;
-    if (gtk_widget_get_parent(x)) gtk_widget_unparent(x);
+    if (gtk_widget_get_parent(x)) {
+        /* Blood handles widgets as raw pointers: keep one keep-alive ref so
+           unparenting never finalizes a widget that is about to be reattached. */
+        if (!g_object_get_data((gpointer)x, "gr-keepalive")) {
+            g_object_ref(x);
+            g_object_set_data((gpointer)x, "gr-keepalive", (gpointer)1);
+        }
+        gtk_widget_unparent(x);
+    }
 }
 void gr_popover_set_action_active(uint64_t pop, const uint8_t *act, size_t an, int32_t active) {
     if (!pop) return;
@@ -895,6 +932,9 @@ void gr_widget_set_size_request(uint64_t w, int32_t width, int32_t height) {
 int32_t gr_widget_get_width(uint64_t w) {
     return w ? gtk_widget_get_width((GtkWidget *)(uintptr_t)w) : 0;
 }
+void gr_paned_set_orientation(uint64_t paned, int32_t vertical) {
+    if (paned) gtk_orientable_set_orientation((GtkWidget *)(uintptr_t)paned, vertical ? 1 : 0);
+}
 
 uint64_t gr_toast_overlay_new(void) {
     return (uint64_t)(uintptr_t)adw_toast_overlay_new();
@@ -917,14 +957,24 @@ static gboolean gr_emit_ctrl_shortcut(unsigned int keyval, unsigned int state) {
     if ((state & 8u) != 0 || (state & 4u) == 0) return 0;
     unsigned int lower = keyval;
     if (lower >= 'A' && lower <= 'Z') lower += 32u;
+    gboolean shift = (state & 1u) != 0;
     int64_t action = 0;
-    if (lower == 'f') action = 10;
-    else if (lower == 'h') action = 11;
-    else if (lower == 'p') action = 12;
-    else if (lower == 'd') action = 13;
-    else if (lower == 't') action = 14;
-    else if (lower == 's') action = 15;
-    else if (lower == 'o') action = 16;
+    if (lower == 's') action = shift ? 17 : 15;
+    else if (shift && lower == 'd') action = 32;
+    else if (!shift && lower == 'd') action = 13;
+    else if (!shift && lower == 'f') action = 10;
+    else if (!shift && lower == 'h') action = 11;
+    else if (!shift && lower == 'p') action = 12;
+    else if (!shift && lower == 't') action = 14;
+    else if (!shift && lower == 'o') action = 16;
+    else if (!shift && lower == 'n') action = 27;
+    else if (!shift && lower == 'w') action = 25;
+    else if (!shift && lower == 'q') action = 26;
+    else if (!shift && lower == 'r') action = 28;
+    else if (!shift && lower == 'b') action = 30;
+    else if (!shift && lower == 'i') action = 31;
+    else if (!shift && lower == 'u') action = 34;
+    else if (!shift && keyval >= '1' && keyval <= '6') action = 50 + (int64_t)(keyval - '1');
     if (action == 0) return 0;
     gr_emit(GR_EV_PRESS, GR_SLOT_KEY, action, (int64_t)keyval, NULL);
     return 1;
@@ -1005,6 +1055,14 @@ static gboolean gr_window_key_cb(GtkEventControllerKey *ctrl, unsigned int keyva
                                  unsigned int keycode, unsigned int state, gpointer data) {
     (void)ctrl; (void)keycode; (void)data;
     if (gr_emit_ctrl_shortcut(keyval, state)) return 1;
+    if (keyval == 0xffc4u && (state & 7u) == 0u) {
+        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 18, (int64_t)keyval, NULL);
+        return 1;
+    }
+    if (keyval == 0xffc8u && (state & 7u) == 0u) {
+        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 19, (int64_t)keyval, NULL);
+        return 1;
+    }
     if (keyval == 0xff1bu) {
         gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 2, (int64_t)keyval, NULL);
         return 0;
@@ -1122,6 +1180,12 @@ void gr_buffer_set_text(uint64_t buf, const uint8_t *p, size_t n) {
     gtk_text_buffer_set_text((GtkTextBuffer *)(uintptr_t)buf, s ? s : "", (int)(s ? strlen(s) : 0u));
     free(s);
 }
+void gr_buffer_clear_history(uint64_t buf) {
+    if (!buf) return;
+    GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
+    gtk_text_buffer_begin_irreversible_action(b);
+    gtk_text_buffer_end_irreversible_action(b);
+}
 size_t gr_buffer_get_text(uint64_t buf, uint8_t *out, size_t cap) {
     if (!buf) return 0u;
     GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
@@ -1219,7 +1283,7 @@ size_t gr_buffer_get_line_text(uint64_t buf, int32_t line, uint8_t *out, size_t 
     GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
     GtkTextIter s, e;
     gtk_text_buffer_get_iter_at_offset(b, &s, 0);
-    if (!gtk_text_iter_set_line(&s, line)) return 0u;
+    gtk_text_iter_set_line(&s, line);
     e = s;
     if (!gtk_text_iter_ends_line(&e)) gtk_text_iter_forward_to_line_end(&e);
     char *t = gtk_text_iter_get_text(&s, &e);
@@ -1232,7 +1296,7 @@ void gr_buffer_replace_line(uint64_t buf, int32_t line, const uint8_t *p, size_t
     GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
     GtkTextIter s, e;
     gtk_text_buffer_get_iter_at_offset(b, &s, 0);
-    if (!gtk_text_iter_set_line(&s, line)) return;
+    gtk_text_iter_set_line(&s, line);
     e = s;
     if (!gtk_text_iter_ends_line(&e)) gtk_text_iter_forward_to_line_end(&e);
     char *t = gr_str(p, n);
@@ -1247,9 +1311,11 @@ void gr_buffer_delete_line(uint64_t buf, int32_t line) {
     GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
     GtkTextIter s, e;
     gtk_text_buffer_get_iter_at_offset(b, &s, 0);
-    if (!gtk_text_iter_set_line(&s, line)) return;
+    gtk_text_iter_set_line(&s, line);
     gtk_text_buffer_get_iter_at_offset(b, &e, 0);
-    if (!gtk_text_iter_set_line(&e, line + 1)) {
+    if (line + 1 < gtk_text_buffer_get_line_count(b)) {
+        gtk_text_iter_set_line(&e, line + 1);
+    } else {
         gtk_text_buffer_get_end_iter(b, &e);
     }
     gtk_text_buffer_begin_user_action(b);
@@ -1261,7 +1327,7 @@ void gr_buffer_set_cursor_line_col(uint64_t buf, int32_t line, int32_t col) {
     GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
     GtkTextIter it;
     gtk_text_buffer_get_iter_at_offset(b, &it, 0);
-    if (!gtk_text_iter_set_line(&it, line)) return;
+    gtk_text_iter_set_line(&it, line);
     if (col > 0) gtk_text_iter_forward_chars(&it, col);
     gtk_text_buffer_place_cursor(b, &it);
 }
@@ -1409,8 +1475,162 @@ void gr_web_view_load_html(uint64_t web, const uint8_t *p, size_t n) {
     webkit_web_view_load_html((WebKitWebView *)(uintptr_t)web, html ? html : "", NULL);
     free(html);
 }
+void gr_web_view_load_html_base(uint64_t web, const uint8_t *p, size_t n,
+                                const uint8_t *base, size_t base_n) {
+    if (!web) return;
+    char *html = gr_str(p, n);
+    char *uri = gr_str(base, base_n);
+    webkit_web_view_load_html((WebKitWebView *)(uintptr_t)web, html ? html : "",
+                              (uri && uri[0]) ? uri : NULL);
+    free(html);
+    free(uri);
+}
 void gr_web_view_reload(uint64_t web) {
     if (web) webkit_web_view_reload((WebKitWebView *)(uintptr_t)web);
+}
+
+/* ---------------- Optional libspelling (runtime-loaded) ---------------- */
+
+typedef struct {
+    void *module;
+    void *(*provider_get_default)(void);
+    const char *(*provider_get_default_code)(void *provider);
+    int (*provider_supports_language)(void *provider, const char *language);
+    void *(*provider_list_languages)(void *provider);
+    const char *(*language_get_code)(void *language);
+    void *(*checker_new)(void *provider, const char *language);
+    void *(*adapter_new)(void *buffer, void *checker);
+    void (*adapter_set_enabled)(void *adapter, int enabled);
+    int (*adapter_get_enabled)(void *adapter);
+    const char *(*adapter_get_language)(void *adapter);
+} GrSpellApi;
+
+static GrSpellApi gr_spell_api;
+static int gr_spell_state = -1;
+static void *gr_spell_checker = NULL;
+
+static void gr_spell_log_ignore(const char *domain, unsigned int level, const char *message, void *data) {
+    (void)domain; (void)level; (void)message; (void)data;
+}
+
+static int gr_spell_resolve(void *mod, const char *name, void *out_slot) {
+    void *sym = NULL;
+    if (!g_module_symbol(mod, name, &sym) || !sym) return 0;
+    *(void **)out_slot = sym;
+    return 1;
+}
+
+static int gr_spell_init_inner(void) {
+    const char *disabled = getenv("GRIFFEL_DISABLE_SPELLCHECK");
+    if (disabled && disabled[0]) return 0;
+    static const char *const names[] = {
+        "libspelling-1.so.0", "libspelling-1.so.2", "libspelling-1.so"
+    };
+    void *mod = NULL;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        mod = g_module_open(names[i], 1 /* G_MODULE_BIND_LAZY */);
+        if (mod) break;
+    }
+    if (!mod) return 0;
+    gr_spell_api.module = mod;
+    if (!gr_spell_resolve(mod, "spelling_provider_get_default", &gr_spell_api.provider_get_default)) return 0;
+    if (!gr_spell_resolve(mod, "spelling_provider_get_default_code", &gr_spell_api.provider_get_default_code)) return 0;
+    if (!gr_spell_resolve(mod, "spelling_provider_supports_language", &gr_spell_api.provider_supports_language)) return 0;
+    if (!gr_spell_resolve(mod, "spelling_provider_list_languages", &gr_spell_api.provider_list_languages)) return 0;
+    if (!gr_spell_resolve(mod, "spelling_language_get_code", &gr_spell_api.language_get_code)) return 0;
+    if (!gr_spell_resolve(mod, "spelling_checker_new", &gr_spell_api.checker_new)) return 0;
+    if (!gr_spell_resolve(mod, "spelling_text_buffer_adapter_new", &gr_spell_api.adapter_new)) return 0;
+    if (!gr_spell_resolve(mod, "spelling_text_buffer_adapter_set_enabled", &gr_spell_api.adapter_set_enabled)) return 0;
+    if (!gr_spell_resolve(mod, "spelling_text_buffer_adapter_get_enabled", &gr_spell_api.adapter_get_enabled)) return 0;
+    if (!gr_spell_resolve(mod, "spelling_text_buffer_adapter_get_language", &gr_spell_api.adapter_get_language)) return 0;
+    void *provider = gr_spell_api.provider_get_default();
+    if (!provider) return 0;
+    char chosen[128];
+    chosen[0] = 0;
+    const char *code = gr_spell_api.provider_get_default_code(provider);
+    if (code && code[0] && gr_spell_api.provider_supports_language(provider, code)) {
+        strncpy(chosen, code, sizeof(chosen) - 1u);
+        chosen[sizeof(chosen) - 1u] = 0;
+    } else {
+        /* The locale default (e.g. pl_PL) may not have a dictionary installed;
+           fall back to the first available language instead of silently
+           producing a checker that flags nothing. */
+        void *langs = gr_spell_api.provider_list_languages(provider);
+        if (langs) {
+            unsigned int n = g_list_model_get_n_items(langs);
+            for (unsigned int i = 0; i < n && !chosen[0]; i++) {
+                void *lang = g_list_model_get_item(langs, i);
+                if (lang) {
+                    const char *lc = gr_spell_api.language_get_code(lang);
+                    if (lc && lc[0] && gr_spell_api.provider_supports_language(provider, lc)) {
+                        strncpy(chosen, lc, sizeof(chosen) - 1u);
+                        chosen[sizeof(chosen) - 1u] = 0;
+                    }
+                    g_object_unref(lang);
+                }
+            }
+            g_object_unref(langs);
+        }
+    }
+    if (!chosen[0]) strncpy(chosen, "en_US", sizeof(chosen) - 1u);
+    chosen[sizeof(chosen) - 1u] = 0;
+    void *checker = gr_spell_api.checker_new(provider, chosen);
+    if (!checker) return 0;
+    gr_spell_checker = checker;
+    return 1;
+}
+
+static int gr_spell_init(void) {
+    if (gr_spell_state != -1) return gr_spell_state;
+    gr_spell_state = 0;
+    /* Optional backend (libenchant) warns about missing aspell/hspell
+       plugins on minimal systems. Keep those warnings quiet and non-fatal
+       while probing libspelling, then restore the process fatal mask. */
+    g_log_set_handler("libenchant", 16u | 32u | 64u, gr_spell_log_ignore, NULL);
+    unsigned int saved_fatal = g_log_set_always_fatal(0u);
+    int ok = gr_spell_init_inner();
+    g_log_set_always_fatal(saved_fatal);
+    gr_spell_state = ok ? 1 : 0;
+    return gr_spell_state;
+}
+
+static void gr_spell_adapter_destroy(gpointer p) {
+    if (p) g_object_unref(p);
+}
+
+int32_t gr_spellcheck_available(void) {
+    return gr_spell_init() ? 1 : 0;
+}
+
+uint64_t gr_spellcheck_attach(uint64_t buf, int32_t enabled) {
+    if (!buf || !gr_spell_init()) return 0u;
+    GtkTextBuffer *tb = (GtkTextBuffer *)(uintptr_t)buf;
+    void *existing = g_object_get_data((gpointer)tb, "gr-spell-adapter");
+    if (existing) {
+        gr_spell_api.adapter_set_enabled(existing, enabled != 0);
+        return (uint64_t)(uintptr_t)existing;
+    }
+    unsigned int saved_fatal = g_log_set_always_fatal(0u);
+    void *adapter = gr_spell_api.adapter_new((void *)tb, gr_spell_checker);
+    if (adapter) gr_spell_api.adapter_set_enabled(adapter, enabled != 0);
+    g_log_set_always_fatal(saved_fatal);
+    if (!adapter) return 0u;
+    g_object_set_data_full((gpointer)tb, "gr-spell-adapter", adapter, gr_spell_adapter_destroy);
+    return (uint64_t)(uintptr_t)adapter;
+}
+
+void gr_spellcheck_set_enabled(uint64_t buf, int32_t enabled) {
+    if (!buf || !gr_spell_init()) return;
+    void *adapter = g_object_get_data((gpointer)(uintptr_t)buf, "gr-spell-adapter");
+    if (adapter) gr_spell_api.adapter_set_enabled(adapter, enabled != 0);
+}
+
+size_t gr_spellcheck_language(uint64_t buf, uint8_t *out, size_t cap) {
+    if (out && cap > 0u) out[0] = 0u;
+    if (!buf || !gr_spell_init()) return 0u;
+    void *adapter = g_object_get_data((gpointer)(uintptr_t)buf, "gr-spell-adapter");
+    if (!adapter) return 0u;
+    return gr_copy_out(gr_spell_api.adapter_get_language(adapter), out, cap);
 }
 
 /* ---------------- GSettings, clipboard, file dialogs, open URI ---------------- */
@@ -1496,18 +1716,22 @@ int32_t gr_open_uri(const uint8_t *p, size_t n) {
 }
 
 void gr_file_dialog(uint64_t win, int32_t mode, const uint8_t *title, size_t tn,
-                    const uint8_t *initial, size_t in, uint32_t slot) {
+                    const uint8_t *initial, size_t in, const uint8_t *folder, size_t fn,
+                    uint32_t slot) {
     GtkFileDialog *dlg = gtk_file_dialog_new();
     char *t = gr_str(title, tn);
     char *p = gr_str(initial, in);
+    char *f = gr_str(folder, fn);
     if (t) gtk_file_dialog_set_title(dlg, t);
     if (p && p[0]) {
-        if (mode == 0) gtk_file_dialog_set_initial_file(dlg, g_file_new_for_path(p));
+        if (mode == 0 || mode == 2) gtk_file_dialog_set_initial_file(dlg, g_file_new_for_path(p));
         else gtk_file_dialog_set_initial_name(dlg, p);
     }
+    if (f && f[0]) gtk_file_dialog_set_initial_folder(dlg, g_file_new_for_path(f));
     free(t);
     free(p);
-    if (mode == 0) {
+    free(f);
+    if (mode == 0 || mode == 2) {
         gtk_file_dialog_open(dlg, win ? (GtkWindow *)(uintptr_t)win : NULL, NULL,
                              (GAsyncReadyCallback)gr_file_cb, (gpointer)(uintptr_t)slot);
     } else {

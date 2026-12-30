@@ -47,6 +47,13 @@ pub fn leaf(path: str) -> str {
     path[slash + 1u64..path.len()].clone()
 }
 
+/// Pre-filled name for Save As: append `.md` when the leaf has no extension.
+pub fn save_dialog_name(path: str) -> str {
+    if path.is_empty() { return "Untitled.md" }
+    let name = leaf(path)
+    if name.contains(".") && !name.starts_with(".") { name } else { "${name}.md" }
+}
+
 /// File name without its final extension (used for export dialog names).
 pub fn doc_stem(path: str) -> str {
     let name = leaf(path)
@@ -81,12 +88,142 @@ test "file_path_helpers" {
     assert doc_stem("archive.tar.gz") == "archive.tar"
     assert doc_stem("README") == "README"
     assert doc_stem(".hidden") == ".hidden"
+    assert save_dialog_name("") == "Untitled.md"
+    assert save_dialog_name("/home/u/notes/todo.md") == "todo.md"
+    assert save_dialog_name("/home/u/notes/README") == "README.md"
+    assert save_dialog_name("/home/u/.config") == ".config.md"
     assert is_code_file_path("/tmp/main.rs")
     assert is_code_file_path("/tmp/Dockerfile")
     assert is_code_file_path("/tmp/notes/script.SH")
     assert !is_code_file_path("/tmp/notes/todo.md")
     assert !is_code_file_path("/tmp/makefile.md")
     assert !is_code_file_path("/tmp/README")
+    assert doc_folder("/home/u/notes/todo.md") == "/home/u/notes"
+    assert doc_folder("/todo.md") == "/"
+    assert doc_folder("todo.md") == ""
+    assert percent_encode_path("/a b/c#d.png") == "/a%20b/c%23d.png"
+    assert percent_encode_path("/zażółć.png") == "/za%C5%BC%C3%B3%C5%82%C4%87.png"
+    assert url_unquote("my%20photo%23.png") == "my photo#.png"
+    assert markdown_asset_path("/home/u/notes/img/a b.png", "/home/u/notes/doc.md") == "img/a%20b.png"
+    assert markdown_asset_path("/home/u/other/a.png", "/home/u/notes/doc.md") == "/home/u/other/a.png"
+    assert markdown_asset_path("/tmp/a.png", "") == "/tmp/a.png"
+    assert markdown_image_caption("/x/photo.png", "") == "photo"
+    assert markdown_image_caption("/x/photo.png", "caption") == "caption"
+    assert file_uri_dir("/home/u/my notes/doc.md") == "file:///home/u/my%20notes/"
+    assert file_uri_dir("") == ""
+}
+
+/// Folder containing a document path (empty for bare names / unsaved docs).
+pub fn doc_folder(path: str) -> str {
+    let slash = path.rfind("/") ?? return ""
+    if slash == 0u64 { "/" } else { path[0u64..slash].clone() }
+}
+
+fn bytes_hex(c: u8) -> str {
+    let buf = Vec.filled<u8>(2u64, 0u8)
+    let hi = (c >> 4u8) & 15u8
+    let lo = c & 15u8
+    buf[0u64] = if hi < 10u8 { 48u8 + hi } else { 55u8 + hi }
+    buf[1u64] = if lo < 10u8 { 48u8 + lo } else { 55u8 + lo }
+    std.text.from_utf8_slice(buf.view_of()) ?? "00"
+}
+
+/// Percent-encode a filesystem path for Markdown links/images, preserving
+/// `/` separators and unreserved URL characters.
+pub fn percent_encode_path(path: str) -> str {
+    let raw = std.bytes.of_str(path)
+    let b = raw.view_of()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < b.len {
+        let c = b[i]
+        let keep = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+            || (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 46u8
+            || c == 95u8 || c == 126u8 || c == 47u8
+        if keep { out.push_byte(c) }
+        else { out.push_str("%${bytes_hex(c)}") }
+        i += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+/// Decode `%XX` escapes in a file name (used for the image label).
+pub fn url_unquote(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let b = raw.view_of()
+    let decoded = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < b.len {
+        if b[i] == 37u8 && i + 2u64 < b.len {
+            let h1 = hex_val(b[i + 1u64])
+            let h2 = hex_val(b[i + 2u64])
+            match (h1, h2) {
+                (.Some(a), .Some(c)) => {
+                    decoded.push_byte((a << 4u8) | c)
+                    i += 3u64
+                    continue
+                }
+                _ => {}
+            }
+        }
+        decoded.push_byte(b[i])
+        i += 1u64
+    }
+    std.text.from_utf8_slice(decoded.view_of()) ?? s.clone()
+}
+
+fn hex_val(c: u8) -> Option<u8> {
+    if c >= 48u8 && c <= 57u8 { .Some(c - 48u8) }
+    else if c >= 65u8 && c <= 70u8 { .Some(c - 55u8) }
+    else if c >= 97u8 && c <= 102u8 { .Some(c - 87u8) }
+    else { .None }
+}
+
+fn path_within_folder(path: str, folder: str) -> Option<str> {
+    if folder.is_empty() { return .None }
+    if folder == "/" {
+        if path.starts_with("/") && path.len() > 1u64 {
+            return .Some(path[1u64..].clone())
+        }
+        return .None
+    }
+    if path.starts_with(folder) {
+        let rest_at = folder.len()
+        if rest_at < path.len() && path[rest_at..rest_at + 1u64] == "/" {
+            return .Some(path[rest_at + 1u64..].clone())
+        }
+    }
+    .None
+}
+
+/// Markdown image/link target: relative when the image lives inside the
+/// document's folder, otherwise percent-encoded absolute path.
+pub fn markdown_asset_path(path: str, doc_path: str) -> str {
+    let folder = doc_folder(doc_path)
+    match path_within_folder(path, folder) {
+        .Some(rel) => percent_encode_path(rel),
+        .None => percent_encode_path(path),
+    }
+}
+
+/// Caption for an inserted image: selected text if any, otherwise the
+/// URL-unquoted file stem.
+pub fn markdown_image_caption(path: str, selection: str) -> str {
+    if !selection.is_empty() { selection.clone() }
+    else { url_unquote(doc_stem(path)) }
+}
+
+/// `file:///` base URI for the document folder (for relative preview assets).
+pub fn file_uri_dir(doc_path: str) -> str {
+    if doc_path.is_empty() { return "" }
+    let folder = doc_folder(doc_path)
+    if folder.is_empty() { return "" }
+    let encoded = percent_encode_path(folder)
+    if encoded.starts_with("/") {
+        "file://${encoded}/"
+    } else {
+        "file:///${encoded}/"
+    }
 }
 
 /// Backwards-compatible entry point: safe fallback Markdown conversion.

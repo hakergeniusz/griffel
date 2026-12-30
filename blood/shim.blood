@@ -5,6 +5,7 @@ namespace griffel
 pub extern service Shim {
     fn app_new(app_id: [u8]) -> u64 = "gr_app_new"
     fn app_activate(app: u64) = "gr_app_activate"
+    fn app_is_remote(app: u64) -> i32 = "gr_app_is_remote"
     fn app_release(app: u64) = "gr_app_release"
     fn window_new(app: u64) -> u64 = "gr_window_new"
     fn window_set_child(win: u64, child: u64) = "gr_window_set_child"
@@ -94,6 +95,7 @@ pub extern service Shim {
     fn widget_set_align(w: u64, h: i32, v: i32) = "gr_widget_set_align"
     fn widget_set_size_request(w: u64, width: i32, height: i32) = "gr_widget_set_size_request"
     fn widget_get_width(w: u64) -> i32 = "gr_widget_get_width"
+    fn paned_set_orientation(p: u64, vertical: i32) = "gr_paned_set_orientation"
     fn toast_overlay_new() -> u64 = "gr_toast_overlay_new"
     fn toast_overlay_set_child(ov: u64, child: u64) = "gr_toast_overlay_set_child"
     fn toast(ov: u64, text: [u8], timeout_ms: u32) = "gr_toast"
@@ -104,6 +106,7 @@ pub extern service Shim {
     fn source_view_set_options(v: u64, line_numbers: i32, right_margin: i32,
                                right_margin_pos: i32, tab_width: i32, wrap: i32) = "gr_source_view_set_options"
     fn buffer_set_text(buf: u64, text: [u8]) = "gr_buffer_set_text"
+    fn buffer_clear_history(buf: u64) = "gr_buffer_clear_history"
     fn buffer_get_text(buf: u64, mut out: [u8]) -> u64 = "gr_buffer_get_text"
     fn buffer_get_char_count(buf: u64) -> i32 = "gr_buffer_get_char_count"
     fn buffer_get_line_count(buf: u64) -> i32 = "gr_buffer_get_line_count"
@@ -137,6 +140,7 @@ pub extern service Shim {
     fn web_view_new() -> u64 = "gr_web_view_new"
     fn web_view_set_security(v: u64, allow_js: i32, allow_local_files: i32) = "gr_web_view_set_security"
     fn web_view_load_html(v: u64, html: [u8]) = "gr_web_view_load_html"
+    fn web_view_load_html_base(v: u64, html: [u8], base: [u8]) = "gr_web_view_load_html_base"
     fn web_view_reload(v: u64) = "gr_web_view_reload"
 
     fn settings_new(schema: [u8]) -> u64 = "gr_settings_new"
@@ -150,7 +154,11 @@ pub extern service Shim {
     fn clipboard_set(text: [u8]) -> i32 = "gr_clipboard_set"
     fn clipboard_request() = "gr_clipboard_request"
     fn open_uri(uri: [u8]) -> i32 = "gr_open_uri"
-    fn file_dialog(win: u64, mode: i32, title: [u8], initial: [u8], slot: u32) = "gr_file_dialog"
+    fn file_dialog(win: u64, mode: i32, title: [u8], initial: [u8], folder: [u8], slot: u32) = "gr_file_dialog"
+    fn spellcheck_available() -> i32 = "gr_spellcheck_available"
+    fn spellcheck_attach(buf: u64, enabled: i32) -> u64 = "gr_spellcheck_attach"
+    fn spellcheck_set_enabled(buf: u64, enabled: i32) = "gr_spellcheck_set_enabled"
+    fn spellcheck_language(buf: u64, mut out: [u8]) -> u64 = "gr_spellcheck_language"
 }
 
 pub fn app_new_s(id: str) -> u64 needs { Shim } {
@@ -176,9 +184,13 @@ pub fn toggle_action_new_s(label: str, action: str) -> u64 needs { Shim } {
     Shim.toggle_action_new(l.view_of(), a.view_of())
 }
 pub fn file_dialog_s(win: u64, mode: i32, title: str, initial: str, slot: u32) needs { Shim } {
+    file_dialog_at_s(win, mode, title, initial, "", slot)
+}
+pub fn file_dialog_at_s(win: u64, mode: i32, title: str, initial: str, folder: str, slot: u32) needs { Shim } {
     let t = std.bytes.of_str(title)
     let i = std.bytes.of_str(initial)
-    Shim.file_dialog(win, mode, t.view_of(), i.view_of(), slot)
+    let f = std.bytes.of_str(folder)
+    Shim.file_dialog(win, mode, t.view_of(), i.view_of(), f.view_of(), slot)
 }
 pub fn toast_s(ov: u64, text: str, timeout_ms: u32) needs { Shim } {
     let b = std.bytes.of_str(text)
@@ -191,6 +203,11 @@ pub fn buffer_set_text_s(buf: u64, text: str) needs { Shim } {
 pub fn web_view_load_html_s(web: u64, html: str) needs { Shim } {
     let b = std.bytes.of_str(html)
     Shim.web_view_load_html(web, b.view_of())
+}
+pub fn web_view_load_html_base_s(web: u64, html: str, base: str) needs { Shim } {
+    let b = std.bytes.of_str(html)
+    let u = std.bytes.of_str(base)
+    Shim.web_view_load_html_base(web, b.view_of(), u.view_of())
 }
 
 pub fn label_set_text_s(lbl: u64, text: str) needs { Shim } {

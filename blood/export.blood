@@ -124,7 +124,7 @@ pub fn export_blocker(fmt: ExportFormat) -> str needs { std.sys.Process } {
     ""
 }
 
-fn run_pandoc_fragment(text: str, toc: bool) -> Option<str> needs { std.sys.Process } {
+priv fn run_pandoc_fragment_ext(text: str, toc: bool, embed: bool, base_dir: str) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.command("pandoc")
     std.sys.arg(mut cmd, "--from")
     std.sys.arg(mut cmd, "markdown")
@@ -133,6 +133,11 @@ fn run_pandoc_fragment(text: str, toc: bool) -> Option<str> needs { std.sys.Proc
     std.sys.arg(mut cmd, "--mathml")
     std.sys.arg(mut cmd, "--wrap=none")
     if toc { std.sys.arg(mut cmd, "--toc") }
+    if embed { std.sys.arg(mut cmd, "--embed-resources") }
+    if !base_dir.is_empty() {
+        std.sys.arg(mut cmd, "--resource-path")
+        std.sys.arg(mut cmd, base_dir.clone())
+    }
     std.sys.timeout(mut cmd, 20000000000u64)
     let child = try { std.sys.spawn_stdin(cmd)? } catch {
         std.sys.IoError { .. } => { return .None }
@@ -162,7 +167,7 @@ fn run_pandoc_fragment(text: str, toc: bool) -> Option<str> needs { std.sys.Proc
 
 /// HTML body fragment (no standalone wrapper), for Copy HTML.
 pub fn html_fragment(text: str) -> str needs { std.sys.Process } {
-    match run_pandoc_fragment(text, false) {
+    match run_pandoc_fragment_ext(text, false, false, "") {
         .Some(fragment) => fragment,
         .None => markdown_to_html(text),
     }
@@ -171,7 +176,12 @@ pub fn html_fragment(text: str) -> str needs { std.sys.Process } {
 /// Standalone HTML export document using the app's preview stylesheet and
 /// the safe fallback renderer when Pandoc is unavailable.
 pub fn export_html_document(text: str, dark: bool, toc: bool) -> str needs { std.sys.Process } {
-    let fragment = match run_pandoc_fragment(text, toc) {
+    export_html_document_ext(text, dark, toc, false, "")
+}
+
+pub fn export_html_document_ext(text: str, dark: bool, toc: bool, embed: bool,
+                                base_dir: str) -> str needs { std.sys.Process } {
+    let fragment = match run_pandoc_fragment_ext(text, toc, embed, base_dir) {
         .Some(f) => f,
         .None => markdown_to_html(text),
     }
@@ -182,12 +192,21 @@ pub fn export_html_document(text: str, dark: bool, toc: bool) -> str needs { std
 /// Returns the success toast text or a user-facing error message.
 pub fn export_to_file(text: str, idx: u64, path: str, opts: ExportOptions, dark: bool) -> Result<str, str>
 needs { std.sys.Process, std.sys.Fs } {
+    export_to_file_in(text, idx, path, opts, dark, "")
+}
+
+/// Export with the document's folder as Pandoc's resource path so relative
+/// images/assets resolve and can be embedded.
+pub fn export_to_file_in(text: str, idx: u64, path: str, opts: ExportOptions, dark: bool,
+                         base_dir: str) -> Result<str, str>
+needs { std.sys.Process, std.sys.Fs } {
     let fmt = export_format(idx)
     let blocker = export_blocker(fmt)
     if !blocker.is_empty() { return .Err(blocker) }
     if fmt.kind == .PlainHtml {
         let toc = opts.toc && fmt.toc_ok
-        let html = export_html_document(text, dark, toc)
+        let embed = opts.self_contained && fmt.self_contained_ok
+        let html = export_html_document_ext(text, dark, toc, embed, base_dir.clone())
         if write_file_text(path, html) {
             .Ok("Exported ${fmt.name}")
         } else {
@@ -212,6 +231,10 @@ needs { std.sys.Process, std.sys.Fs } {
         if fmt.standalone_ok && opts.standalone { std.sys.arg(mut cmd, "--standalone") }
         if fmt.toc_ok && opts.toc { std.sys.arg(mut cmd, "--toc") }
         if fmt.self_contained_ok && opts.self_contained { std.sys.arg(mut cmd, "--embed-resources") }
+        if !base_dir.is_empty() {
+            std.sys.arg(mut cmd, "--resource-path")
+            std.sys.arg(mut cmd, base_dir.clone())
+        }
         std.sys.arg(mut cmd, "--output")
         std.sys.arg(mut cmd, path.clone())
         std.sys.timeout(mut cmd, 60000000000u64)

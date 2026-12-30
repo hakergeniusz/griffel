@@ -457,6 +457,475 @@ pub fn table_block_at(lines: Vec<str>, cursor_line: u64) -> Option<(u64, u64)> {
     .Some((start, end))
 }
 
+// ---- Formatting command edits (03-behavior/02-formatting.md) ------------
+
+/// A single undoable replacement expressed in character offsets (the same
+/// units GtkTextBuffer uses). `sel_start .. sel_end` selects the result; an
+/// empty range is a plain cursor placement.
+@derive(Eq, Show)
+pub struct FormatEdit {
+    pub start: u64 = 0u64
+    pub end: u64 = 0u64
+    pub replacement: str = ""
+    pub sel_start: u64 = 0u64
+    pub sel_end: u64 = 0u64
+}
+
+pub fn char_count_of(s: str) -> u64 {
+    std.text.char_count(s.clone())
+}
+
+pub fn char_byte_offset(text: str, target_char: u64) -> u64 {
+    let i: u64 = 0u64
+    let c: u64 = 0u64
+    while i < text.len() && c < target_char {
+        let d = std.text.decode_char_bounded(text, i, text.len())
+        i += d.len
+        c += 1u64
+    }
+    i
+}
+
+pub fn char_slice(text: str, start: u64, end: u64) -> str {
+    let len = char_count_of(text.clone())
+    let s = if start > len { len } else { start }
+    let e0 = if end > len { len } else { end }
+    let e = if e0 < s { s } else { e0 }
+    let bs = char_byte_offset(text.clone(), s)
+    let be = char_byte_offset(text, e)
+    if be < bs { "" } else { text[bs..be].clone() }
+}
+
+/// Character-offset bounds (excluding the newline) of the line containing
+/// `cursor_char`.
+pub fn line_bounds_chars(text: str, cursor_char: u64) -> (u64, u64) {
+    let total = char_count_of(text.clone())
+    let c = if cursor_char > total { total } else { cursor_char }
+    let byte = char_byte_offset(text.clone(), c)
+    let raw = std.bytes.of_str(text.clone())
+    let b = raw.view_of()
+    let start_byte = 0u64
+    let scan = byte
+    while scan > 0u64 {
+        if b[scan - 1u64] == 10u8 {
+            start_byte = scan
+            break
+        }
+        scan -= 1u64
+    }
+    let end_byte = 0u64
+    let forward = byte
+    // Cursor sitting on a newline belongs to the line before it.
+    if forward < b.len && b[forward] == 10u8 {
+        end_byte = forward
+    } else {
+        while forward < b.len && b[forward] != 10u8 { forward += 1u64 }
+        end_byte = forward
+    }
+    let ls = std.text.char_count(text[0u64..start_byte].clone())
+    let le = std.text.char_count(text[0u64..end_byte].clone())
+    (ls, le)
+}
+
+fn count_leading_ws(text: str) -> u64 {
+    let n = char_count_of(text.clone())
+    let i: u64 = 0u64
+    while i < n && is_ws(char_slice(text.clone(), i, i + 1u64)) { i += 1u64 }
+    i
+}
+
+fn count_trailing_ws(text: str) -> u64 {
+    let n = char_count_of(text.clone())
+    let i: u64 = 0u64
+    while i < n && is_ws(char_slice(text.clone(), n - 1u64 - i, n - i)) { i += 1u64 }
+    i
+}
+
+/// Wrap bold/italic/strikethrough. Unwraps when the selection (extended by
+/// the delimiter width) is already wrapped; trims whitespace outside the
+/// delimiters; selects the wrapped inner text.
+pub fn wrap_command(text: str, sel_start: u64, sel_end: u64, delim: str, placeholder: str) -> FormatEdit {
+    let total = char_count_of(text.clone())
+    let s0 = if sel_start > total { total } else { sel_start }
+    let e0 = if sel_end > total { total } else { sel_end }
+    let s = if e0 < s0 { e0 } else { s0 }
+    let e = if e0 < s0 { s0 } else { e0 }
+    let selected = char_slice(text.clone(), s, e)
+    let dlen = char_count_of(delim.clone())
+    if selected.is_empty() {
+        let rep = "${delim}${placeholder}${delim}"
+        return FormatEdit {
+            start: s, end: e, replacement: rep,
+            sel_start: s + dlen, sel_end: s + dlen + char_count_of(placeholder.clone()),
+        }
+    }
+    let sel_len = char_count_of(selected.clone())
+    let before = char_slice(text.clone(), if s >= dlen { s - dlen } else { 0u64 }, s)
+    let after = char_slice(text.clone(), e, if e + dlen <= total { e + dlen } else { total })
+    if s >= dlen && e + dlen <= total && should_unwrap(before, selected.clone(), after, delim.clone()) {
+        return FormatEdit {
+            start: s - dlen, end: e + dlen, replacement: selected,
+            sel_start: s - dlen, sel_end: s - dlen + sel_len,
+        }
+    }
+    let lead = count_leading_ws(selected.clone())
+    let trail = count_trailing_ws(selected.clone())
+    let core_len = if lead + trail >= sel_len { sel_len } else { sel_len - lead - trail }
+    let core = char_slice(selected.clone(), lead, lead + core_len)
+    let lead_s = char_slice(selected.clone(), 0u64, lead)
+    let trail_s = char_slice(selected.clone(), lead + core_len, sel_len)
+    let rep = "${lead_s}${delim}${core}${delim}${trail_s}"
+    FormatEdit {
+        start: s, end: e, replacement: rep,
+        sel_start: s + lead + dlen,
+        sel_end: s + lead + dlen + core_len,
+    }
+}
+
+fn parse_heading(line: str) -> Option<u64> {
+    let n = char_count_of(line.clone())
+    let hashes = 0u64
+    while hashes < n && hashes < 6u64 && char_slice(line.clone(), hashes, hashes + 1u64) == "#" {
+        hashes += 1u64
+    }
+    if hashes == 0u64 { return .None }
+    let after = char_slice(line.clone(), hashes, hashes + 1u64)
+    if after == " " || hashes == n { .Some(hashes) } else { .None }
+}
+
+fn heading_content(line: str) -> str {
+    match parse_heading(line.clone()) {
+        .None => line.clone(),
+        .Some(level) => {
+            let marker = level + 1u64
+            if marker >= char_count_of(line.clone()) { "" }
+            else { char_slice(line.clone(), marker, char_count_of(line.clone())) }
+        }
+    }
+}
+
+/// Heading command: cycles 1 -> 2 -> 3 -> none -> 1 on the current line.
+pub fn heading_command(text: str, sel_start: u64, sel_end: u64, cursor: u64) -> FormatEdit {
+    let anchor = if sel_end > sel_start { sel_start } else { cursor }
+    let (ls, le) = line_bounds_chars(text.clone(), anchor)
+    let line = char_slice(text.clone(), ls, le)
+    let current = parse_heading(line.clone())
+    let target = next_heading_level(current)
+    let content = heading_content(line.clone())
+    let has_selection = sel_end > sel_start
+    if content.trim().is_empty() && !has_selection {
+        match target {
+            .None => FormatEdit { start: ls, end: le, replacement: "", sel_start: ls, sel_end: ls },
+            .Some(_) => FormatEdit {
+                start: ls, end: le, replacement: "# Header",
+                sel_start: ls + 2u64, sel_end: ls + 8u64,
+            },
+        }
+    } else {
+        let new_line = match target {
+            .None => content,
+            .Some(level) => "${repeat("#", level)} ${content}",
+        }
+        let new_len = char_count_of(new_line.clone())
+        FormatEdit {
+            start: ls, end: le, replacement: new_line,
+            sel_start: ls + new_len, sel_end: ls + new_len,
+        }
+    }
+}
+
+/// Explicit heading level (Ctrl+1..6): sets level `level` 1..6, removing the
+/// heading when the line already has that level.
+pub fn heading_level_command(text: str, sel_start: u64, sel_end: u64, cursor: u64, level: u64) -> FormatEdit {
+    let anchored = if sel_end > sel_start { sel_start } else { cursor }
+    let (ls, le) = line_bounds_chars(text.clone(), anchored)
+    let line = char_slice(text.clone(), ls, le)
+    let current = parse_heading(line.clone())
+    let content = heading_content(line.clone())
+    let target: Option<u64> = match current {
+        .Some(c) => if c == level { .None } else { .Some(level) },
+        .None => .Some(level),
+    }
+    if content.trim().is_empty() && sel_end <= sel_start {
+        match target {
+            .None => FormatEdit { start: ls, end: le, replacement: "", sel_start: ls, sel_end: ls },
+            .Some(_) => FormatEdit {
+                start: ls, end: le, replacement: "# Header",
+                sel_start: ls + 2u64, sel_end: ls + 8u64,
+            },
+        }
+    } else {
+        let new_line = match target {
+            .None => content,
+            .Some(l) => "${repeat("#", l)} ${content}",
+        }
+        let new_len = char_count_of(new_line.clone())
+        FormatEdit {
+            start: ls, end: le, replacement: new_line,
+            sel_start: ls + new_len, sel_end: ls + new_len,
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ListCommandKind {
+    Bullet
+    Numbered
+    Checklist
+}
+
+fn same_list_kind(m: ListMarker, kind: ListCommandKind) -> bool {
+    match kind {
+        .Bullet => match m.kind { .Bullet { .. } => true, _ => false },
+        .Numbered => match m.kind { .Numbered { .. } => true, _ => false },
+        .Checklist => match m.kind { .Checklist { .. } => true, _ => false },
+    }
+}
+
+fn default_marker(kind: ListCommandKind) -> str {
+    match kind {
+        .Bullet => "- ",
+        .Numbered => "1. ",
+        .Checklist => "- [ ] ",
+    }
+}
+
+fn continuation_marker(kind: ListCommandKind, previous_lines: Vec<str>) -> Option<str> {
+    if previous_lines.len() == 0u64 { return .None }
+    let prev = previous_lines[0u64].clone()
+    let m = match parse_any(prev) {
+        .Some(x) => x,
+        .None => { return .None }
+    }
+    match (kind, m.kind) {
+        (.Bullet, .Bullet { .. }) => .Some(m.continuation_prefix()),
+        (.Numbered, .Numbered { .. }) => .Some(m.continuation_prefix()),
+        (.Checklist, .Checklist { .. }) => .Some(m.continuation_prefix()),
+        _ => .None,
+    }
+}
+
+/// Bullet / numbered / checklist command. Toggles matching markers, flips
+/// checkboxes, continues from the previous line, inserts placeholders or
+/// prefixes the current line (`02-formatting.md` §3).
+pub fn list_command(text: str, sel_start: u64, sel_end: u64, cursor: u64,
+                    kind: ListCommandKind, previous_lines: Vec<str>) -> FormatEdit {
+    let total = char_count_of(text.clone())
+    let s0 = if sel_start > total { total } else { sel_start }
+    let e0 = if sel_end > total { total } else { sel_end }
+    let s = if e0 < s0 { e0 } else { s0 }
+    let e = if e0 < s0 { s0 } else { e0 }
+    let (ls, le) = line_bounds_chars(text.clone(), s)
+    let line = char_slice(text.clone(), ls, le)
+    let selected = char_slice(text.clone(), s, e)
+    let default_m = continuation_marker(kind, previous_lines) ?? default_marker(kind)
+    let leading = leading_indent(line.clone())
+    if !selected.is_empty() {
+        let marker = if leading.is_empty() { default_m } else { "${leading}${default_m}" }
+        let rep = "${marker}${selected}"
+        let mlen = char_count_of(marker.clone())
+        return FormatEdit {
+            start: ls, end: le, replacement: rep,
+            sel_start: ls + mlen, sel_end: ls + mlen + char_count_of(selected),
+        }
+    }
+    match parse_any(line.clone()) {
+        .Some(m) => {
+            if same_list_kind(m, kind) {
+                if kind == .Checklist {
+                    match m.kind {
+                        .Checklist { bullet, checked } => {
+                            let box = if checked { "[ ]" } else { "[x]" }
+                            let new_line = "${m.indent}${bullet} ${box} ${m.content(line.clone())}"
+                            let new_len = char_count_of(new_line.clone())
+                            return FormatEdit {
+                                start: ls, end: le, replacement: new_line,
+                                sel_start: ls + new_len, sel_end: ls + new_len,
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let rest = m.content(line.clone())
+                let new_line = "${m.indent}${rest}"
+                let new_len = char_count_of(new_line.clone())
+                return FormatEdit {
+                    start: ls, end: le, replacement: new_line,
+                    sel_start: ls + new_len, sel_end: ls + new_len,
+                }
+            }
+            // Different list kind: replace the marker in place.
+            let content = m.content(line.clone())
+            let new_line = "${m.indent}${default_m}${content}"
+            let new_len = char_count_of(new_line.clone())
+            FormatEdit {
+                start: ls, end: le, replacement: new_line,
+                sel_start: ls + new_len, sel_end: ls + new_len,
+            }
+        }
+        .None => {
+            let line_len = char_count_of(line.clone())
+            if line.trim().is_empty() {
+                let marker = if leading.is_empty() { default_m.clone() } else { "${leading}${default_m}" }
+                let text_part = "Item"
+                let rep = "${marker}${text_part}"
+                let mlen = char_count_of(marker.clone())
+                return FormatEdit {
+                    start: ls, end: le, replacement: rep,
+                    sel_start: ls + mlen, sel_end: ls + mlen + char_count_of(text_part),
+                }
+            }
+            // Prefix at line start (or when the line has only indentation).
+            let col = if cursor >= ls { cursor - ls } else { 0u64 }
+            if col <= char_count_of(leading.clone()) {
+                // Prefix the whole line, preserving existing indentation.
+                let marker = if leading.is_empty() { default_m.clone() } else { "${leading}${default_m}" }
+                let body = char_slice(line.clone(), char_count_of(leading.clone()), line_len)
+                let new_line = "${marker}${body}"
+                let mlen = char_count_of(marker.clone())
+                let cursor_col = mlen
+                return FormatEdit {
+                    start: ls, end: le, replacement: new_line,
+                    sel_start: ls + cursor_col, sel_end: ls + cursor_col,
+                }
+            }
+            // Mid-line: blank line and marker on the following line.
+            let rep = "\n\n${default_m}"
+            return FormatEdit {
+                start: cursor, end: cursor, replacement: rep,
+                sel_start: cursor + char_count_of(rep), sel_end: cursor + char_count_of(rep),
+            }
+        }
+    }
+}
+
+/// Block quote command (`02-formatting.md` §4).
+pub fn quote_command(text: str, sel_start: u64, sel_end: u64, cursor: u64) -> FormatEdit {
+    let total = char_count_of(text.clone())
+    let s0 = if sel_start > total { total } else { sel_start }
+    let e0 = if sel_end > total { total } else { sel_end }
+    let s = if e0 < s0 { e0 } else { s0 }
+    let (ls, le) = line_bounds_chars(text.clone(), s)
+    let line = char_slice(text.clone(), ls, le)
+    if line.trim().is_empty() {
+        let rep = "> Quote"
+        return FormatEdit {
+            start: ls, end: le, replacement: rep,
+            sel_start: ls + 2u64, sel_end: ls + 7u64,
+        }
+    }
+    if line.starts_with("> ") {
+        let rest = char_slice(line.clone(), 2u64, char_count_of(line.clone()))
+        let n = char_count_of(rest.clone())
+        return FormatEdit { start: ls, end: le, replacement: rest, sel_start: ls + n, sel_end: ls + n }
+    }
+    let col = if cursor >= ls { cursor - ls } else { 0u64 }
+    if col == 0u64 {
+        let new_line = "> ${line}"
+        let n = char_count_of(new_line.clone())
+        return FormatEdit { start: ls, end: le, replacement: new_line, sel_start: ls + n, sel_end: ls + n }
+    }
+    let rep = "\n\n> "
+    FormatEdit {
+        start: cursor, end: cursor, replacement: rep,
+        sel_start: cursor + char_count_of(rep), sel_end: cursor + char_count_of(rep),
+    }
+}
+
+/// Code command: fenced block on an empty line, otherwise inline backticks.
+pub fn code_command(text: str, sel_start: u64, sel_end: u64, cursor: u64) -> FormatEdit {
+    let total = char_count_of(text.clone())
+    let s0 = if sel_start > total { total } else { sel_start }
+    let e0 = if sel_end > total { total } else { sel_end }
+    let s = if e0 < s0 { e0 } else { s0 }
+    let e = if e0 < s0 { s0 } else { e0 }
+    let (ls, le) = line_bounds_chars(text.clone(), cursor)
+    let line = char_slice(text.clone(), ls, le)
+    if s == e && line.trim().is_empty() {
+        let rep = "```\ncode\n```"
+        return FormatEdit {
+            start: ls, end: le, replacement: rep,
+            sel_start: ls + 4u64, sel_end: ls + 8u64,
+        }
+    }
+    wrap_command(text, s, e, "`", "code")
+}
+
+/// Link command (`02-formatting.md` §5).
+pub fn link_command(text: str, sel_start: u64, sel_end: u64) -> FormatEdit {
+    let total = char_count_of(text.clone())
+    let s0 = if sel_start > total { total } else { sel_start }
+    let e0 = if sel_end > total { total } else { sel_end }
+    let s = if e0 < s0 { e0 } else { s0 }
+    let e = if e0 < s0 { s0 } else { e0 }
+    let selected = char_slice(text, s, e)
+    let placeholder_url = "https://www.example.com"
+    if selected.is_empty() {
+        let rep = "[link text](${placeholder_url})"
+        let url_start = s + char_count_of("[link text](".clone())
+        return FormatEdit {
+            start: s, end: e, replacement: rep,
+            sel_start: url_start, sel_end: url_start + char_count_of(placeholder_url.clone()),
+        }
+    }
+    let sel_len = char_count_of(selected.clone())
+    if is_url(selected.clone()) {
+        let rep = "[${selected}](${selected})"
+        return FormatEdit {
+            start: s, end: e, replacement: rep,
+            sel_start: s + 1u64, sel_end: s + 1u64 + sel_len,
+        }
+    }
+    let rep = "[${selected}](${placeholder_url})"
+    let url_start = s + 1u64 + sel_len + 2u64
+    FormatEdit {
+        start: s, end: e, replacement: rep,
+        sel_start: url_start, sel_end: url_start + char_count_of(placeholder_url),
+    }
+}
+
+/// Horizontal rule command: blank line, `---`, blank line, cursor after.
+pub fn rule_command(text: str, sel_start: u64, sel_end: u64) -> FormatEdit {
+    let total = char_count_of(text)
+    let s0 = if sel_start > total { total } else { sel_start }
+    let e0 = if sel_end > total { total } else { sel_end }
+    let s = if e0 < s0 { e0 } else { s0 }
+    let e = if e0 < s0 { s0 } else { e0 }
+    let rep = "\n\n---\n\n"
+    let at = s + char_count_of(rep.clone())
+    FormatEdit { start: s, end: e, replacement: rep, sel_start: at, sel_end: at }
+}
+
+/// Image insertion edit with the caption selected for typing.
+pub fn image_command(text: str, sel_start: u64, sel_end: u64, path: str, doc_path: str,
+                     selected_caption: str) -> FormatEdit {
+    let total = char_count_of(text)
+    let s0 = if sel_start > total { total } else { sel_start }
+    let e0 = if sel_end > total { total } else { sel_end }
+    let s = if e0 < s0 { e0 } else { s0 }
+    let e = if e0 < s0 { s0 } else { e0 }
+    let url = markdown_asset_path(path.clone(), doc_path)
+    let caption = markdown_image_caption(path, selected_caption)
+    let rep = "![${caption}](${url})"
+    FormatEdit {
+        start: s, end: e, replacement: rep,
+        sel_start: s + 2u64, sel_end: s + 2u64 + char_count_of(caption),
+    }
+}
+
+/// Table insertion edit (`02-formatting.md` §7).
+pub fn table_edit(text: str, sel_start: u64, sel_end: u64, rows: u64, cols: u64,
+                  chars_per_line: u64) -> FormatEdit {
+    let total = char_count_of(text)
+    let s0 = if sel_start > total { total } else { sel_start }
+    let e0 = if sel_end > total { total } else { sel_end }
+    let s = if e0 < s0 { e0 } else { s0 }
+    let e = if e0 < s0 { s0 } else { e0 }
+    let table = build_table(rows, cols, chars_per_line)
+    let at = s + char_count_of(table.clone())
+    FormatEdit { start: s, end: e, replacement: table, sel_start: at, sel_end: at }
+}
+
 // ---- Tests ---------------------------------------------------------------
 
 test "autopair_closing" {
@@ -575,4 +1044,106 @@ test "table_build_and_fix" {
     }
     assert fix_table(["hello", "world"]) is .None
     assert table_block_at(["x", "| a | b |", "| - | - |", "y"], 2u64) == .Some((1u64, 2u64))
+}
+
+test "format_wrap_and_toggle" {
+    let empty = wrap_command("", 0u64, 0u64, "**", "bold")
+    assert empty == FormatEdit { start: 0u64, end: 0u64, replacement: "**bold**", sel_start: 2u64, sel_end: 6u64 }
+    let word = wrap_command("a word b", 2u64, 6u64, "**", "bold")
+    assert word == FormatEdit { start: 2u64, end: 6u64, replacement: "**word**", sel_start: 4u64, sel_end: 8u64 }
+    let spaced = wrap_command(" word ", 0u64, 6u64, "**", "bold")
+    assert spaced == FormatEdit { start: 0u64, end: 6u64, replacement: " **word** ", sel_start: 3u64, sel_end: 7u64 }
+    let unwrapped = wrap_command("**word**", 2u64, 6u64, "**", "bold")
+    assert unwrapped == FormatEdit { start: 0u64, end: 8u64, replacement: "word", sel_start: 0u64, sel_end: 4u64 }
+    let strike = wrap_command("x", 0u64, 1u64, "~~", "strike")
+    assert strike.replacement == "~~x~~"
+    let italic = wrap_command("x", 0u64, 1u64, "_", "italic")
+    assert italic.replacement == "_x_"
+    // Unicode selections are sliced by character offsets.
+    let uni = wrap_command("zażółć text", 7u64, 11u64, "**", "bold")
+    assert uni.replacement == "**text**"
+}
+
+test "format_heading_cycle" {
+    let h1 = heading_command("Title", 0u64, 0u64, 5u64)
+    assert h1 == FormatEdit { start: 0u64, end: 5u64, replacement: "# Title", sel_start: 7u64, sel_end: 7u64 }
+    let h2 = heading_command("# Title", 0u64, 0u64, 7u64)
+    assert h2.replacement == "## Title"
+    let h3 = heading_command("## Title", 0u64, 0u64, 8u64)
+    assert h3.replacement == "### Title"
+    let off = heading_command("### Title", 0u64, 0u64, 9u64)
+    assert off.replacement == "Title"
+    assert off.sel_start == 5u64
+    let placeholder = heading_command("", 0u64, 0u64, 0u64)
+    assert placeholder.replacement == "# Header"
+    assert placeholder.sel_start == 2u64 && placeholder.sel_end == 8u64
+    let lvl = heading_level_command("Title", 0u64, 0u64, 5u64, 6u64)
+    assert lvl.replacement == "###### Title"
+    let lvl_off = heading_level_command("###### Title", 0u64, 0u64, 12u64, 6u64)
+    assert lvl_off.replacement == "Title"
+    let dash = heading_level_command("- world", 0u64, 0u64, 7u64, 1u64)
+    assert dash.replacement == "# - world"
+    assert dash.sel_start == 9u64
+}
+
+test "format_lists_quote_code_link" {
+    let bullet = list_command("", 0u64, 0u64, 0u64, .Bullet, [])
+    assert bullet.replacement == "- Item"
+    assert bullet.sel_start == 2u64 && bullet.sel_end == 6u64
+    let numbered = list_command("", 0u64, 0u64, 0u64, .Numbered, [])
+    assert numbered.replacement == "1. Item"
+    let check = list_command("", 0u64, 0u64, 0u64, .Checklist, [])
+    assert check.replacement == "- [ ] Item"
+    let prefixed = list_command("hello", 0u64, 0u64, 0u64, .Bullet, [])
+    assert prefixed.replacement == "- hello"
+    let toggled = list_command("- item", 0u64, 0u64, 6u64, .Bullet, [])
+    assert toggled.replacement == "item"
+    let flipped = list_command("- [ ] todo", 0u64, 0u64, 10u64, .Checklist, [])
+    assert flipped.replacement == "- [x] todo"
+    let unchecked = list_command("- [x] todo", 0u64, 0u64, 10u64, .Checklist, [])
+    assert unchecked.replacement == "- [ ] todo"
+    let converted = list_command("1. item", 0u64, 0u64, 7u64, .Bullet, [])
+    assert converted.replacement == "- item"
+    let cont_b = list_command("", 0u64, 0u64, 0u64, .Bullet, ["- prev"])
+    assert cont_b.replacement == "- Item"
+    let cont_n = list_command("", 0u64, 0u64, 0u64, .Numbered, ["2. prev"])
+    assert cont_n.replacement == "3. Item"
+    let sel = list_command("abc", 0u64, 3u64, 3u64, .Bullet, [])
+    assert sel.replacement == "- abc"
+    assert sel.sel_start == 2u64 && sel.sel_end == 5u64
+    let q = quote_command("", 0u64, 0u64, 0u64)
+    assert q.replacement == "> Quote"
+    let q_on = quote_command("> hi", 0u64, 0u64, 4u64)
+    assert q_on.replacement == "hi"
+    let q_off = quote_command("hi", 0u64, 0u64, 0u64)
+    assert q_off.replacement == "> hi"
+    let fenced = code_command("", 0u64, 0u64, 0u64)
+    assert fenced.replacement == "```\ncode\n```"
+    let inline = code_command("x", 0u64, 1u64, 1u64)
+    assert inline.replacement == "`x`"
+    let link_empty = link_command("", 0u64, 0u64)
+    assert link_empty.replacement == "[link text](https://www.example.com)"
+    assert link_empty.sel_start == 12u64 && link_empty.sel_end == 35u64
+    let link_url = link_command("https://x.y", 0u64, 11u64)
+    assert link_url.replacement == "[https://x.y](https://x.y)"
+    assert link_url.sel_start == 1u64 && link_url.sel_end == 12u64
+    let link_text = link_command("abc", 0u64, 3u64)
+    assert link_text.replacement == "[abc](https://www.example.com)"
+    assert link_text.sel_start == 6u64 && link_text.sel_end == 29u64
+    let rule = rule_command("", 0u64, 0u64)
+    assert rule.replacement == "\n\n---\n\n"
+    assert rule.sel_start == 7u64
+}
+
+test "format_image_and_table_edits" {
+    let img = image_command("", 0u64, 0u64, "/home/u/notes/img/a b.png", "/home/u/notes/doc.md", "")
+    assert img.replacement == "![a b](img/a%20b.png)"
+    assert img.sel_start == 2u64 && img.sel_end == 5u64
+    let img_sel = image_command("cover", 0u64, 5u64, "/tmp/pic.png", "", "cover")
+    assert img_sel.replacement == "![cover](/tmp/pic.png)"
+    assert img_sel.sel_start == 2u64 && img_sel.sel_end == 7u64
+    let tbl = table_edit("", 0u64, 0u64, 3u64, 2u64, 66u64)
+    assert tbl.replacement.split("\n").len() == 4u64
+    assert tbl.replacement.contains("---")
+    assert tbl.sel_start == char_count_of(tbl.replacement)
 }
