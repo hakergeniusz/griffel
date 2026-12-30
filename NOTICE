@@ -1,6 +1,6 @@
 NOTICE
 
-This Blood rewrite (branch feat/blood-rewrite) is licensed under MITNC-1.0.
+This Blood rewrite (branch feat/blood-rewrite) is licensed under MITNC-1.0-Contributor.
 See LICENSE. The original Rust implementation and blood-gtk remain under the MIT
 License; their notices are preserved in LICENSES/ and reproduced below.
 
