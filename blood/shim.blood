@@ -54,6 +54,7 @@ pub extern service Shim {
     fn label_set_wrap(lbl: u64, wrap: i32) = "gr_label_set_wrap"
     fn label_set_justify(lbl: u64, justify: i32) = "gr_label_set_justify"
     fn label_set_width_chars(lbl: u64, chars: i32) = "gr_label_set_width_chars"
+    fn label_set_max_width_chars(lbl: u64, chars: i32) = "gr_label_set_max_width_chars"
     fn label_set_wrap_mode(lbl: u64, mode: i32) = "gr_label_set_wrap_mode"
     fn label_set_selectable(lbl: u64, sel: i32) = "gr_label_set_selectable"
     fn image_new(icon: [u8], pixel_size: i32) -> u64 = "gr_image_new"
@@ -62,7 +63,10 @@ pub extern service Shim {
     fn button_set_label(btn: u64, label: [u8]) = "gr_button_set_label"
     fn button_set_tooltip(w: u64, text: [u8]) = "gr_button_set_tooltip"
     fn action_button_new(label: [u8], action: [u8]) -> u64 = "gr_action_button_new"
+    fn action_icon_button_new(icon: [u8], action: [u8]) -> u64 = "gr_action_icon_button_new"
     fn toggle_action_new(label: [u8], action: [u8]) -> u64 = "gr_toggle_action_new"
+    fn toggle_icon_action_new(icon: [u8], action: [u8]) -> u64 = "gr_toggle_icon_action_new"
+    fn button_set_icon(w: u64, icon: [u8]) = "gr_button_set_icon"
     fn widget_set_action_active(w: u64, active: i32) = "gr_widget_set_action_active"
     fn widget_get_action_active(w: u64) -> i32 = "gr_widget_get_action_active"
     fn popover_new() -> u64 = "gr_popover_new"
@@ -73,6 +77,7 @@ pub extern service Shim {
     fn menu_button_new() -> u64 = "gr_menu_button_new"
     fn menu_button_set_popover(mb: u64, pop: u64) = "gr_menu_button_set_popover"
     fn menu_button_set_label(mb: u64, label: [u8]) = "gr_menu_button_set_label"
+    fn menu_button_set_icon(mb: u64, icon: [u8]) = "gr_menu_button_set_icon"
     fn popover_popdown(pop: u64) = "gr_popover_popdown"
     fn menu_button_popup(mb: u64) = "gr_menu_button_popup"
     fn overlay_new() -> u64 = "gr_overlay_new"
@@ -95,6 +100,8 @@ pub extern service Shim {
     fn scrolled_window_set_child(sw: u64, child: u64) = "gr_scrolled_window_set_child"
     fn scrolled_window_set_policy(sw: u64, h: i32, v: i32) = "gr_scrolled_window_set_policy"
     fn scrolled_set_natural_height(sw: u64, max_height: i32) = "gr_scrolled_set_natural_height"
+    fn scrolled_set_propagate_natural_width(sw: u64, prop: i32) = "gr_scrolled_set_propagate_natural_width"
+    fn scrolled_set_max_content_width(sw: u64, max_width: i32) = "gr_scrolled_set_max_content_width"
     fn entry_new() -> u64 = "gr_entry_new"
     fn entry_set_text(e: u64, text: [u8]) = "gr_entry_set_text"
     fn entry_get_text(e: u64, mut out: [u8]) -> u64 = "gr_entry_get_text"
@@ -210,11 +217,13 @@ pub extern service Shim {
     fn view_top_line(view: u64, buf: u64) -> i32 = "gr_view_top_line"
     fn scroll_to_line(view: u64, buf: u64, line: i32) = "gr_scroll_to_line"
     fn preview_spinner_new() -> u64 = "gr_preview_spinner_new"
+    fn peek_spinner_new() -> u64 = "gr_peek_spinner_new"
     fn preview_freeze_new() -> u64 = "gr_preview_freeze_new"
     fn web_install_context_menu_filter(web: u64) = "gr_web_install_context_menu_filter"
     fn stack_set_transition(stack: u64, transition: i32, duration_ms: u32) = "gr_stack_set_transition"
     fn revealer_set_transition(rev: u64, transition: i32, duration_ms: u32) = "gr_revealer_set_transition"
     fn view_install_dnd(view: u64, slot: u32) = "gr_view_install_dnd"
+    fn file_is_image(path: [u8]) -> i32 = "gr_file_is_image"
     fn recent_add(path: [u8]) = "gr_recent_add"
     fn recent_remove(path: [u8]) = "gr_recent_remove"
     fn recent_list(mut out: [u8]) -> u64 = "gr_recent_list"
@@ -260,6 +269,28 @@ pub fn toggle_action_new_s(label: str, action: str) -> u64 needs { Shim } {
     let l = std.bytes.of_str(label)
     let a = std.bytes.of_str(action)
     Shim.toggle_action_new(l.view_of(), a.view_of())
+}
+pub fn action_icon_button_new_s(icon: str, action: str) -> u64 needs { Shim } {
+    let i = std.bytes.of_str(icon)
+    let a = std.bytes.of_str(action)
+    Shim.action_icon_button_new(i.view_of(), a.view_of())
+}
+pub fn toggle_icon_action_new_s(icon: str, action: str) -> u64 needs { Shim } {
+    let i = std.bytes.of_str(icon)
+    let a = std.bytes.of_str(action)
+    Shim.toggle_icon_action_new(i.view_of(), a.view_of())
+}
+pub fn button_set_icon_s(w: u64, icon: str) needs { Shim } {
+    let i = std.bytes.of_str(icon)
+    Shim.button_set_icon(w, i.view_of())
+}
+pub fn menu_button_set_icon_s(mb: u64, icon: str) needs { Shim } {
+    let i = std.bytes.of_str(icon)
+    Shim.menu_button_set_icon(mb, i.view_of())
+}
+pub fn file_is_image_s(path: str) -> bool needs { Shim } {
+    let p = std.bytes.of_str(path)
+    Shim.file_is_image(p.view_of()) != 0i32
 }
 pub fn file_dialog_s(win: u64, mode: i32, title: str, initial: str, slot: u32) needs { Shim } {
     file_dialog_at_s(win, mode, title, initial, "", slot)

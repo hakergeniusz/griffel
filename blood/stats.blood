@@ -83,6 +83,54 @@ pub fn stat_label_for(id: str, total: Stats, selected: Option<Stats>) -> str nee
     }
 }
 
+/// Short suffix for the narrow-layout abbreviated statistics button
+/// (`03-behavior/05-statistics.md` §3).
+pub fn Statistic.short_name(s: Statistic) -> str {
+    match s {
+        .Characters => "ch"
+        .Words => "w"
+        .Tokens => "tok"
+        .Sentences => "sent"
+        .Paragraphs => "par"
+        .ReadTime => ""
+    }
+}
+
+/// Abbreviated label used when the bottom bar is too narrow for the full
+/// toolbar plus stats button (same popover menu).
+pub fn stat_compact_label_for(id: str, total: Stats, selected: Option<Stats>) -> str needs { std.sys.Env } {
+    let st = match Statistic.parse_name(id) {
+        .Some(v) => v,
+        .None => Statistic.Words,
+    }
+    let unit = Statistic.short_name(st)
+    let suffix = if unit.is_empty() { "" } else { " ${unit}" }
+    match selected {
+        .Some(sel) => "${Statistic.value(st, sel)}/${Statistic.value(st, total)}${suffix}",
+        .None => "${Statistic.value(st, total)}${suffix}",
+    }
+}
+
+/// Label chooser for the current bottom-bar density.
+pub fn stat_label_for_density(id: str, total: Stats, selected: Option<Stats>, compact: bool) -> str needs { std.sys.Env } {
+    if compact { stat_compact_label_for(id, total, selected) }
+    else { stat_label_for(id, total, selected) }
+}
+
+test "stats_compact_labels" {
+    provide { std.sys.Host } {
+        let st = Stats { characters: 1200u64, words: 250u64, tokens: 300u64, sentences: 12u64, paragraphs: 3u64 }
+        assert Statistic.short_name(.Words) == "w"
+        assert stat_compact_label_for("words", st, .None) == "250 w"
+        assert stat_compact_label_for("characters", st, .None) == "1,200 ch" || stat_compact_label_for("characters", st, .None).ends_with("200 ch")
+        assert stat_compact_label_for("read_time", st, .None) == "0:01:15"
+        let sel = Stats { characters: 0u64, words: 50u64, tokens: 0u64, sentences: 0u64, paragraphs: 0u64 }
+        assert stat_compact_label_for("words", st, .Some(sel)) == "50/250 w"
+        assert stat_label_for_density("words", st, .None, false) == "250 Words"
+        assert stat_label_for_density("words", st, .None, true) == "250 w"
+    }
+}
+
 pub fn read_time(words: u64) -> str {
     let secs = words * 60u64 / 200u64
     let h = secs / 3600u64

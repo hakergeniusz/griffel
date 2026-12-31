@@ -230,3 +230,46 @@ pub fn file_uri_dir(doc_path: str) -> str {
 pub fn preview_html(text: str) -> str {
     preview_page(markdown_to_html(text), false)
 }
+
+/// Whether dropped text is a remote URL accepted as `[web page](url)`
+/// (`03-behavior/01-editing.md` §3).
+pub fn is_remote_drop_uri(text: str) -> bool {
+    let t = text.trim()
+    t.starts_with("http://") || t.starts_with("https://") || t.starts_with("ftp://")
+}
+
+/// URL-unquoted file name used as the Markdown label for dropped files
+/// (full file name including extension, matching the reference).
+pub fn drop_label(path: str) -> str {
+    url_unquote(leaf(path))
+}
+
+/// Markdown inserted for a dropped local path: image syntax for images,
+/// link syntax otherwise, with the label URL-unquoted and the path relative
+/// to the document folder when inside it and percent-encoded.
+pub fn markdown_for_drop(path: str, doc_path: str, is_image: bool) -> str {
+    let label = drop_label(path)
+    let asset = markdown_asset_path(path, doc_path)
+    if is_image { "![${label}](${asset})" } else { "[${label}](${asset})" }
+}
+
+/// Markdown inserted for a dropped remote URL.
+pub fn markdown_for_drop_uri(uri: str) -> str {
+    "[web page](${uri.trim()})"
+}
+
+test "drop_markup_helpers" {
+    assert is_remote_drop_uri("https://example.com/a b")
+    assert is_remote_drop_uri("  ftp://host/file")
+    assert !is_remote_drop_uri("/home/u/pic.png")
+    assert drop_label("/home/u/my%20photo.png") == "my photo.png"
+    assert drop_label("/home/u/photo (1).png") == "photo (1).png"
+    // Full file name (with extension) is the label for dropped images.
+    assert markdown_for_drop("/home/u/notes/photo (1).png", "/home/u/notes/doc.md", true)
+        == "![photo (1).png](photo%20%281%29.png)"
+    assert markdown_for_drop("/home/u/notes/todo.md", "/home/u/notes/doc.md", false)
+        == "[todo.md](todo.md)"
+    assert markdown_for_drop("/tmp/zażółć.png", "/home/u/notes/doc.md", true)
+        == "![zażółć.png](/tmp/za%C5%BC%C3%B3%C5%82%C4%87.png)"
+    assert markdown_for_drop_uri("  https://example.com  ") == "[web page](https://example.com)"
+}
