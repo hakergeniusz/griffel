@@ -619,3 +619,255 @@ test "highlight_char_offsets_with_unicode" {
     }
     assert found
 }
+
+// ---- Incremental per-line cache -----------------------------------------
+// A line's spans depend only on its text and the carried block state below;
+// unchanged lines keep their cached spans and only changed line ranges are
+// re-tagged in the editor buffer.
+
+pub fn line_content_hash(s: str) -> u64 {
+    let h1: u64 = 7u64
+    let h2: u64 = 11u64
+    let b: [u8] = s
+    for x in b {
+        let v = x.to_u64()
+        h1 = (h1 * 131u64 + v + 1u64) % 4294967291u64
+        h2 = (h2 * 257u64 + v + 3u64) % 4294967279u64
+    }
+    (h2 << 32u64) | h1
+}
+
+@derive(Copy, Eq)
+pub struct HlState {
+    pub front_matter: bool = false
+    pub fm_first: bool = false
+    pub in_fence: bool = false
+    pub fence_ch: u8 = 0u8
+    pub fence_run: u64 = 0u64
+    pub prev_blank: bool = true
+    pub at_start: bool = true
+    pub code_mode: bool = false
+}
+
+pub struct HlLine {
+    pub hash: u64 = 0u64
+    pub in_state: HlState = HlState {}
+    pub out_state: HlState = HlState {}
+    pub spans: Vec<Span> = []
+    pub setext_prev: u64 = 0u64
+}
+
+pub struct HighlightCache {
+    pub entries: Vec<HlLine> = []
+    pub code_mode: bool = false
+}
+
+pub fn HighlightCache.new() -> HighlightCache {
+    HighlightCache {}
+}
+
+priv fn hl_process_line(line: str, st: HlState) -> (Vec<Span>, HlState, u64) {
+    let spans: Vec<Span> = []
+    let out = st
+    out.at_start = false
+    let trimmed = line.trim_start()
+    let trimmed_end = trimmed.trim()
+    let blank = trimmed_end.is_empty()
+    let line_chars = std.text.char_count(line)
+    out.prev_blank = blank
+    if st.front_matter {
+        if st.fm_first {
+            out.fm_first = false
+        } else if trimmed_end == "---" || trimmed_end == "..." {
+            out.front_matter = false
+        }
+        return (spans, out, 0u64)
+    }
+    let (fch, flen) = fence_info(trimmed_end)
+    if !st.in_fence && fch != 0u8 {
+        out.in_fence = true
+        out.fence_ch = fch
+        out.fence_run = flen
+        spans.push(Span { start: 0u64, end: line_chars, kind: .Fence })
+        return (spans, out, 0u64)
+    }
+    if st.in_fence {
+        spans.push(Span { start: 0u64, end: line_chars, kind: .Fence })
+        if fch == st.fence_ch && flen >= st.fence_run {
+            out.in_fence = false
+        } else if st.code_mode {
+            scan_code_line(line, 0u64, mut spans)
+        }
+        return (spans, out, 0u64)
+    }
+    let hlevel = heading_level(trimmed)
+    if hlevel > 0u64 {
+        spans.push(Span { start: 0u64, end: line_chars, kind: .Heading { level: hlevel } })
+        return (spans, out, 0u64)
+    }
+    if trimmed.starts_with(">") {
+        spans.push(Span { start: 0u64, end: line_chars, kind: .Quote })
+        return (spans, out, 0u64)
+    }
+    let rc = hl_rule_char(trimmed_end)
+    if rc != 0u8 {
+        if (rc == 45u8 || rc == 61u8) && !st.prev_blank {
+            return (spans, out, 2u64)
+        }
+        spans.push(Span { start: 0u64, end: line_chars, kind: .Rule })
+        return (spans, out, 0u64)
+    }
+    scan_inline_line(line, 0u64, mut spans)
+    (spans, out, 0u64)
+}
+
+/// Sync the per-line cache with `text`; returns inclusive changed line ranges.
+pub fn highlight_cache_update(mut cache: HighlightCache, text: str, code_mode: bool) -> Vec<(u64, u64)> {
+    let lines = text.split("\n")
+    let count = lines.len()
+    let fm_open = false
+    if count > 1u64 && lines[0u64].trim() == "---" {
+        let j = 1u64
+        while j < count {
+            let t = lines[j].trim()
+            if t == "---" || t == "..." { fm_open = true; break }
+            j += 1u64
+        }
+    }
+    let init = HlState {
+        front_matter: fm_open,
+        fm_first: fm_open,
+        prev_blank: true,
+        at_start: true,
+        code_mode: code_mode,
+    }
+    let ranges: Vec<(u64, u64)> = []
+    if cache.entries.len() != count {
+        let fresh: Vec<HlLine> = []
+        let state = init
+        let i = 0u64
+        while i < count {
+            let line = lines[i]
+            let (spans, out, ext) = hl_process_line(line, state)
+            fresh.push(HlLine {
+                hash: line_content_hash(line),
+                in_state: state,
+                out_state: out,
+                spans: spans,
+                setext_prev: ext,
+            })
+            state = out
+            i += 1u64
+        }
+        cache.entries = fresh
+        cache.code_mode = code_mode
+        if count > 0u64 { ranges.push((0u64, count - 1u64)) }
+        return ranges
+    }
+    // Same line count: walk in place so unchanged lines keep their allocs.
+    let changed_flags = Vec.filled<u64>(count, 0u64)
+    let state = init
+    let i = 0u64
+    while i < count {
+        let line = lines[i]
+        let h = line_content_hash(line)
+        let entry = cache.entries[i]
+        if entry.hash == h && entry.in_state == state {
+            state = entry.out_state
+        } else {
+            let old_ext = entry.setext_prev
+            let (spans, out, ext) = hl_process_line(line, state)
+            cache.entries[i] = HlLine {
+                hash: h,
+                in_state: state,
+                out_state: out,
+                spans: spans,
+                setext_prev: ext,
+            }
+            state = out
+            changed_flags[i] = 1u64
+            if old_ext != ext && i > 0u64 {
+                changed_flags[i - 1u64] = 1u64
+            }
+        }
+        i += 1u64
+    }
+    cache.code_mode = code_mode
+    let k = 0u64
+    while k < count {
+        if changed_flags[k] != 0u64 {
+            let first = k
+            let last = k
+            while k + 1u64 < count && changed_flags[k + 1u64] != 0u64 { k += 1u64 }
+            ranges.push((first, k))
+        }
+        k += 1u64
+    }
+    ranges
+}
+
+/// Flattened document spans from the cache (used by parity tests).
+pub fn highlight_cache_spans(cache: HighlightCache, text: str) -> Vec<Span> {
+    let lines = text.split("\n")
+    let line_starts_u64: Vec<u64> = []
+    let pos = 0u64
+    for line in lines {
+        line_starts_u64.push(pos)
+        pos += std.text.char_count(line) + 1u64
+    }
+    let out: Vec<Span> = []
+    let i = 0u64
+    while i < cache.entries.len() {
+        let e = cache.entries[i]
+        let base = if i < line_starts_u64.len() { line_starts_u64[i] } else { 0u64 }
+        for sp in e.spans {
+            out.push(Span { start: base + sp.start, end: base + sp.end, kind: sp.kind })
+        }
+        if e.setext_prev > 0u64 && i > 0u64 {
+            let pbase = line_starts_u64[i - 1u64]
+            let plen = std.text.char_count(lines[i - 1u64])
+            out.push(Span { start: pbase, end: pbase + plen, kind: .Heading { level: e.setext_prev } })
+        }
+        i += 1u64
+    }
+    out
+}
+
+
+test "highlight_cache_matches_scan_and_reuses_lines" {
+    let text = "# Title\n\npara **bold**\n\n```\nlet x = 1\n```\nplain"
+    let cache = HighlightCache.new()
+    let changed = highlight_cache_update(mut cache, text, false)
+    assert changed == [(0u64, 7u64)]
+    let cached = highlight_cache_spans(cache, text)
+    let ref_spans = scan(text, false)
+    assert cached.len() == ref_spans.len()
+    let i = 0u64
+    while i < cached.len() {
+        assert cached[i].kind == ref_spans[i].kind
+        assert cached[i].start == ref_spans[i].start
+        assert cached[i].end == ref_spans[i].end
+        i += 1u64
+    }
+    let edited = "# Title\n\npara **BOLD**\n\n```\nlet x = 1\n```\nplain"
+    let changed2 = highlight_cache_update(mut cache, edited, false)
+    assert changed2 == [(2u64, 2u64)]
+    assert cache.entries[0u64].hash == line_content_hash("# Title")
+}
+
+test "highlight_cache_fence_state_propagates" {
+    let a = "```\n**x**\n```\ntext **b**"
+    let cache = HighlightCache.new()
+    let _ = highlight_cache_update(mut cache, a, false)
+    let b = "```\n**x**\ny\n```\ntext **b**"
+    let changed = highlight_cache_update(mut cache, b, false)
+    assert changed == [(0u64, 4u64)]
+    let cached = highlight_cache_spans(cache, b)
+    let ref_spans = scan(b, false)
+    assert cached.len() == ref_spans.len()
+    let i = 0u64
+    while i < cached.len() {
+        assert cached[i].kind == ref_spans[i].kind
+        i += 1u64
+    }
+}

@@ -1,3 +1,4 @@
+#define _GNU_SOURCE 1
 /* Headerless C23 shim for Griffel's GTK4 / libadwaita / GtkSourceView /
  * WebKitGTK / libspelling / GIO surface. Linked into the Blood package
  * `griffel` (symbols: gr_*). Events are emitted into the shared
@@ -8,6 +9,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <netdb.h>
+#include <dirent.h>
+#include <errno.h>
 
 typedef int gboolean;
 typedef char gchar;
@@ -126,6 +138,36 @@ extern void webkit_web_view_set_settings(WebKitWebView *view, WebKitSettings *se
 extern WebKitSettings *webkit_web_view_get_settings(WebKitWebView *view);
 extern void webkit_web_view_load_html(WebKitWebView *view, const char *content, const char *base_uri);
 extern void webkit_web_view_reload(WebKitWebView *view);
+extern void webkit_web_view_load_uri(WebKitWebView *view, const char *uri);
+extern void webkit_web_view_set_zoom_level(WebKitWebView *view, double zoom);
+extern void webkit_web_view_get_snapshot(WebKitWebView *view, int region, int options,
+                                         GCancellable *cancellable,
+                                         GAsyncReadyCallback callback, gpointer user_data);
+extern gpointer webkit_web_view_get_snapshot_finish(WebKitWebView *view, gpointer result,
+                                                    GError **error);
+extern void g_main_context_wakeup(gpointer context);
+extern GtkWidget *gtk_picture_new(void);
+extern GtkWidget *gtk_picture_new_for_filename(const char *filename);
+extern void gtk_picture_set_can_shrink(GtkWidget *picture, gboolean can_shrink);
+extern void gtk_picture_set_paintable(GtkWidget *picture, gpointer paintable);
+extern void gtk_picture_set_content_fit(GtkWidget *picture, int fit);
+extern GtkWidget *gtk_spinner_new(void);
+extern void gtk_spinner_start(GtkWidget *spinner);
+extern void gtk_popover_set_pointing_to(GtkWidget *popover, const void *rect);
+extern void gtk_popover_popup(GtkWidget *popover);
+extern void gtk_widget_set_parent(GtkWidget *widget, GtkWidget *parent);
+extern void gtk_text_view_get_iter_location(GtkTextView *view, const GtkTextIter *iter, void *rect);
+extern int gtk_text_view_get_line_at_y(GtkTextView *view, GtkTextIter *target_iter, int y,
+                                       int *line_top);
+extern void gtk_text_view_buffer_to_window_coords(GtkTextView *view, int win_type,
+                                                  int bx, int by, int *wx, int *wy);
+extern void gtk_text_view_get_visible_rect(GtkTextView *view, void *rect);
+extern unsigned int gtk_event_controller_get_current_event_state(GtkEventController *ctrl);
+extern void gtk_gesture_set_state(void *gesture, int state);
+extern gpointer gdk_texture_new_from_filename(const char *path, GError **error);
+extern void gtk_label_set_wrap_mode(GtkWidget *label, int mode);
+extern void gtk_label_set_selectable(GtkWidget *label, gboolean sel);
+extern void gtk_widget_queue_draw(GtkWidget *widget);
 
 extern void g_set_application_name(const char *name);
 extern gboolean g_application_register(gpointer app, GCancellable *c, GError **err);
@@ -414,6 +456,7 @@ enum {
     GR_EV_VALUE_CHANGED = 4u,
     GR_EV_CLOSE_REQUEST = 7u,
     GR_EV_TIMEOUT = 8u,
+    GR_EV_SIGNAL = 17u,
     GR_EV_PRESS = 25u,
     GR_EV_FILE_CHOSEN = 13u,
     GR_EV_APP_ACTIVATE = 23u,
@@ -448,6 +491,10 @@ enum {
     GR_SLOT_APP_OPEN = 54u,
     GR_SLOT_HOVER_TOP = 65u,
     GR_SLOT_EDITOR_LEAVE = 66u,
+    GR_SLOT_PREVIEW_LOADED = 67u,
+    GR_SLOT_PEEK_RESULT = 68u,
+    GR_SLOT_PEEK_LINK = 69u,
+    GR_SLOT_PEEK_CLOSED = 70u,
 };
 
 /* GFileMonitorEvent values (gio/gioenums.h), repeated for the headerless shim. */
@@ -1665,6 +1712,53 @@ void gr_buffer_clear_markup(uint64_t buf) {
     };
     gr_remove_tags_named(buf, names, sizeof(names) / sizeof(names[0]));
 }
+static const char *const gr_md_tag_names[] = {
+    "md-bold", "md-italic", "md-strike", "md-code", "md-link-label",
+    "md-dim", "md-rule", "md-heading", "md-quote", "md-fence",
+    "md-code-str", "md-code-num", "md-code-comment", "md-code-keyword"
+};
+void gr_buffer_clear_markup_line(uint64_t buf, int32_t line) {
+    if (!buf) return;
+    GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
+    if (line < 0) line = 0;
+    GtkTextIter s, e;
+    gtk_text_buffer_get_iter_at_offset(b, &s, 0);
+    gtk_text_iter_set_line(&s, line);
+    e = s;
+    if (!gtk_text_iter_ends_line(&e)) gtk_text_iter_forward_to_line_end(&e);
+    for (size_t i = 0; i < sizeof(gr_md_tag_names) / sizeof(gr_md_tag_names[0]); i++) {
+        gtk_text_buffer_remove_tag_by_name(b, gr_md_tag_names[i], &s, &e);
+    }
+}
+void gr_buffer_apply_tag_line(uint64_t buf, const uint8_t *tag, size_t n,
+                              int32_t line, int32_t start_col, int32_t end_col) {
+    if (!buf || end_col <= start_col) return;
+    char *name = gr_str(tag, n);
+    if (!name) return;
+    GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
+    GtkTextIter s, e;
+    gtk_text_buffer_get_iter_at_offset(b, &s, 0);
+    gtk_text_iter_set_line(&s, line);
+    if (start_col > 0) gtk_text_iter_forward_chars(&s, start_col);
+    e = s;
+    gtk_text_iter_forward_chars(&e, end_col - start_col);
+    gtk_text_buffer_apply_tag_by_name(b, name, &s, &e);
+    free(name);
+}
+void gr_buffer_apply_tag_whole_line(uint64_t buf, const uint8_t *tag, size_t n, int32_t line) {
+    if (!buf) return;
+    char *name = gr_str(tag, n);
+    if (!name) return;
+    GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
+    GtkTextIter s, e;
+    gtk_text_buffer_get_iter_at_offset(b, &s, 0);
+    gtk_text_iter_set_line(&s, line);
+    e = s;
+    if (!gtk_text_iter_ends_line(&e)) gtk_text_iter_forward_to_line_end(&e);
+    gtk_text_buffer_apply_tag_by_name(b, name, &s, &e);
+    free(name);
+}
+
 void gr_buffer_clear_search(uint64_t buf) {
     static const char *const names[] = { "gr-search" };
     gr_remove_tags_named(buf, names, 1);
@@ -1780,6 +1874,271 @@ void gr_web_view_load_html_base(uint64_t web, const uint8_t *p, size_t n,
 }
 void gr_web_view_reload(uint64_t web) {
     if (web) webkit_web_view_reload((WebKitWebView *)(uintptr_t)web);
+}
+
+void gr_web_view_load_uri(uint64_t web, const uint8_t *p, size_t n) {
+    if (!web) return;
+    char *uri = gr_str(p, n);
+    if (uri && uri[0]) webkit_web_view_load_uri((WebKitWebView *)(uintptr_t)web, uri);
+    free(uri);
+}
+void gr_web_view_set_zoom(uint64_t web, double zoom) {
+    if (web) webkit_web_view_set_zoom_level((WebKitWebView *)(uintptr_t)web, zoom);
+}
+uint64_t gr_picture_new_from_file(const uint8_t *p, size_t n) {
+    char *path = gr_str(p, n);
+    if (!path) return 0u;
+    FILE *f = fopen(path, "rb");
+    if (!f) { free(path); return 0u; }
+    fclose(f);
+    GtkWidget *pic = gtk_picture_new_for_filename(path);
+    free(path);
+    if (!pic) return 0u;
+    gtk_picture_set_can_shrink(pic, 1);
+    gtk_widget_set_hexpand(pic, 1);
+    gtk_widget_set_vexpand(pic, 1);
+    return (uint64_t)(uintptr_t)pic;
+}
+
+/* ---- Popover anchored to the editor (peek) and generic text helpers ----- */
+
+uint64_t gr_popover_new_anchored(uint64_t parent, int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (!parent) return 0u;
+    GtkWidget *pop = gtk_popover_new();
+    if (!pop) return 0u;
+    gtk_widget_set_parent(pop, (GtkWidget *)(uintptr_t)parent);
+    struct { int x, y, width, height; } rect = {x, y, w, h};
+    gtk_popover_set_pointing_to(pop, &rect);
+    return (uint64_t)(uintptr_t)pop;
+}
+void gr_popover_popup(uint64_t pop) {
+    if (pop) gtk_popover_popup((GtkWidget *)(uintptr_t)pop);
+}
+static void gr_popover_closed_cb(gpointer pop, gpointer data) {
+    gr_emit(GR_EV_SIGNAL, (uint32_t)(uintptr_t)data, (int64_t)(uintptr_t)pop, 0, NULL);
+}
+void gr_popover_connect_closed(uint64_t pop, uint32_t slot) {
+    if (!pop) return;
+    g_signal_connect_data((gpointer)(uintptr_t)pop, "closed",
+                          (GCallback)gr_popover_closed_cb,
+                          (gpointer)(uintptr_t)slot, NULL, 0);
+}
+
+void gr_label_set_wrap_mode(uint64_t lbl, int32_t mode) {
+    if (!lbl) return;
+    gtk_label_set_wrap((GtkWidget *)(uintptr_t)lbl, 1);
+    gtk_label_set_wrap_mode((GtkWidget *)(uintptr_t)lbl, mode);
+}
+void gr_label_set_selectable(uint64_t lbl, int32_t sel) {
+    if (!lbl) return;
+    gtk_label_set_selectable((GtkWidget *)(uintptr_t)lbl, sel != 0);
+}
+int32_t gr_view_cursor_rect(uint64_t view, uint64_t buf, int32_t *ox, int32_t *oy,
+                            int32_t *ow, int32_t *oh) {
+    if (!view || !buf) return 0;
+    GtkTextView *tv = (GtkTextView *)(uintptr_t)view;
+    GtkTextBuffer *b = (GtkTextBuffer *)(uintptr_t)buf;
+    GtkTextIter it;
+    GtkTextMark *ins = gtk_text_buffer_get_insert(b);
+    gtk_text_buffer_get_iter_at_mark(b, &it, ins);
+    struct { int x, y, width, height; } rect = {0, 0, 0, 0};
+    gtk_text_view_get_iter_location(tv, &it, &rect);
+    int wx = 0, wy = 0;
+    gtk_text_view_buffer_to_window_coords(tv, 1 /* WIDGET */, rect.x, rect.y, &wx, &wy);
+    if (ox) *ox = wx;
+    if (oy) *oy = wy;
+    if (ow) *ow = rect.width > 0 ? rect.width : 12;
+    if (oh) *oh = rect.height > 0 ? rect.height : 18;
+    return 1;
+}
+
+/* ---- Peek: dictionary lookup (worker thread) and LaTeX rendering --------- */
+
+static int gr_dict_lookup_sync(const char *word, char *out, size_t cap) {
+    if (!word || !out || cap == 0u) return -1;
+    out[0] = 0;
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = NULL;
+    if (getaddrinfo("dict.org", "2626", &hints, &res) != 0 || !res) return -1;
+    int fd = -1;
+    for (struct addrinfo *ai = res; ai && fd < 0; ai = ai->ai_next) {
+        int sk = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (sk < 0) continue;
+        struct timeval tv;
+        tv.tv_sec = 4; tv.tv_usec = 0;
+        setsockopt(sk, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(sk, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        if (connect(sk, ai->ai_addr, ai->ai_addrlen) == 0) fd = sk;
+        else close(sk);
+    }
+    freeaddrinfo(res);
+    if (fd < 0) return -1;
+    FILE *fp = fdopen(fd, "r");
+    if (!fp) { close(fd); return -1; }
+    char line[4096];
+    if (!fgets(line, sizeof(line), fp)) { fclose(fp); return -1; }
+    if (strncmp(line, "220-", 4) == 0) {
+        int ok = 0;
+        while (fgets(line, sizeof(line), fp)) {
+            if (strncmp(line, "220 ", 4) == 0) { ok = 1; break; }
+        }
+        if (!ok) { fclose(fp); return -1; }
+    } else if (strncmp(line, "220 ", 4) != 0) {
+        fclose(fp);
+        return -1;
+    }
+    char req[512];
+    int rn = snprintf(req, sizeof(req), "CLIENT griffel 1.0\r\nDEFINE wn %s\r\n", word);
+    if (rn <= 0 || send(fd, req, (size_t)rn, 0) != rn) { fclose(fp); return -1; }
+    size_t used = 0;
+    int status_ok = 0;
+    int had_552 = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        if (strncmp(line, "220", 3) == 0) continue;
+        size_t ll = strlen(line);
+        if (used + ll + 1u < cap) {
+            memcpy(out + used, line, ll);
+            used += ll;
+            out[used] = 0;
+        }
+        if (strncmp(line, "552", 3) == 0) { had_552 = 1; status_ok = 1; break; }
+        if (strncmp(line, "250", 3) == 0) { status_ok = 1; break; }
+        if (line[0] == '5' || line[0] == '4') { break; }
+    }
+    fclose(fp);
+    if (!status_ok && !had_552) return -1;
+    return (int)used;
+}
+
+typedef struct { uint32_t slot; char *word; } GrDictJob;
+
+static void *gr_dict_thread(void *arg) {
+    GrDictJob *job = (GrDictJob *)arg;
+    char *buf = (char *)malloc(60000u);
+    int n = buf ? gr_dict_lookup_sync(job->word, buf, 60000u) : -1;
+    if (n < 0) {
+        blood_gobj_push_event(GR_EV_VALUE_CHANGED, job->slot, -1, 0, NULL, 0);
+    } else {
+        blood_gobj_push_event(GR_EV_VALUE_CHANGED, job->slot, 0, n, buf, (size_t)n);
+    }
+    free(buf);
+    free(job->word);
+    free(job);
+    g_main_context_wakeup(NULL);
+    return NULL;
+}
+
+void gr_dict_lookup_async(uint32_t slot, const uint8_t *p, size_t n) {
+    GrDictJob *job = (GrDictJob *)malloc(sizeof(GrDictJob));
+    if (!job) return;
+    job->slot = slot;
+    job->word = gr_str(p, n);
+    if (!job->word) { free(job); return; }
+    pthread_t th;
+    if (pthread_create(&th, NULL, gr_dict_thread, job) == 0) {
+        pthread_detach(th);
+    } else {
+        free(job->word);
+        free(job);
+    }
+}
+
+static int gr_tool_in_path(const char *name) {
+    const char *path = getenv("PATH");
+    if (!path) return 0;
+    char buf[4096];
+    const char *p = path;
+    while (*p) {
+        const char *c = strchr(p, ':');
+        size_t len = c ? (size_t)(c - p) : strlen(p);
+        if (len > 0 && len < sizeof(buf) - 64) {
+            memcpy(buf, p, len);
+            buf[len] = '/';
+            snprintf(buf + len + 1, sizeof(buf) - len - 1, "%s", name);
+            if (access(buf, X_OK) == 0) return 1;
+        }
+        if (!c) break;
+        p = c + 1;
+    }
+    return 0;
+}
+
+static int gr_run_tool(char *const argv[], const char *cwd) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        if (cwd) {
+            if (chdir(cwd) != 0) _exit(126);
+        }
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, 1);
+            dup2(devnull, 2);
+            close(devnull);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return -1;
+}
+
+int32_t gr_peek_math_picture(const uint8_t *p, size_t n, int32_t display,
+                             uint64_t *out_widget) {
+    if (out_widget) *out_widget = 0u;
+    if (!gr_tool_in_path("latex") || !gr_tool_in_path("dvipng")) return 1;
+    char *formula = gr_str(p, n);
+    if (!formula) return 2;
+    char dir[] = "/tmp/griffel-peek-XXXXXX";
+    if (!mkdtemp(dir)) { free(formula); return 2; }
+    char texpath[512], dvi[512], png[512];
+    snprintf(texpath, sizeof(texpath), "%s/formula.tex", dir);
+    snprintf(dvi, sizeof(dvi), "%s/formula.dvi", dir);
+    snprintf(png, sizeof(png), "%s/formula.png", dir);
+    FILE *f = fopen(texpath, "wb");
+    if (!f) { free(formula); return 2; }
+    fprintf(f, "\\documentclass{article}\n\\usepackage{amsmath}\n\\pagestyle{empty}\n");
+    fprintf(f, "\\begin{document}\n%s%s%s\n\\end{document}\n",
+            display ? "\\[" : "$", formula, display ? "\\]" : "$");
+    fclose(f);
+    char *latex_argv[] = { (char *)"latex", (char *)"-interaction=nonstopmode",
+                           (char *)"-halt-on-error", texpath, NULL };
+    int rc = gr_run_tool(latex_argv, dir);
+    if (rc != 0) {
+        unlink(texpath); unlink(dvi); unlink(png); rmdir(dir); free(formula);
+        return rc == 127 ? 1 : 2;
+    }
+    char *dvipng_argv[] = { (char *)"dvipng", (char *)"-T", (char *)"tight",
+                            (char *)"--truecolor", (char *)"-bg", (char *)"Transparent",
+                            (char *)"-o", png, dvi, NULL };
+    rc = gr_run_tool(dvipng_argv, dir);
+    if (rc != 0) {
+        unlink(texpath); unlink(dvi); unlink(png); rmdir(dir); free(formula);
+        return rc == 127 ? 1 : 2;
+    }
+    GError *err = NULL;
+    gpointer texture = gdk_texture_new_from_filename(png, &err);
+    if (err) { g_error_free(err); err = NULL; }
+    int32_t result = 2;
+    if (texture) {
+        GtkWidget *pic = gtk_picture_new();
+        if (pic) {
+            gtk_picture_set_paintable(pic, texture);
+            gtk_picture_set_can_shrink(pic, 1);
+            if (out_widget) *out_widget = (uint64_t)(uintptr_t)pic;
+            result = 0;
+        }
+        g_object_unref(texture);
+    }
+    /* Clean temp formula files; the texture is already loaded. */
+    unlink(texpath); unlink(dvi); unlink(png); rmdir(dir);
+    free(formula);
+    return result;
 }
 
 /* ---------------- Optional libspelling (runtime-loaded) ---------------- */
@@ -2002,18 +2361,39 @@ static void gr_ctx_suggest_cb(GSimpleAction *action, GVariant *param, gpointer u
     gtk_text_buffer_end_user_action(b);
 }
 
+static void gr_ctx_refresh_corrections(GtkWidget *view) {
+    if (!view) return;
+    GtkTextBuffer *b = gtk_text_view_get_buffer((GtkTextView *)view);
+    void *adapter = b ? g_object_get_data((gpointer)b, "gr-spell-adapter") : NULL;
+    if (adapter && gr_spell_api.adapter_update_corrections) {
+        gr_spell_api.adapter_update_corrections(adapter);
+    }
+    gtk_widget_queue_draw(view);
+}
+
 static void gr_ctx_add_cb(GSimpleAction *action, GVariant *param, gpointer ud) {
     (void)action; (void)param; (void)ud;
     if (gr_ctx_word[0] && gr_spell_checker && gr_spell_api.checker_add_word) {
+        /* libspelling forwards this to enchant_dict_add, which persists to the
+           user's personal dictionary ($XDG_CONFIG_HOME/enchant/<lang>.dic). */
         gr_spell_api.checker_add_word(gr_spell_checker, gr_ctx_word);
+        gr_ctx_refresh_corrections(gr_ctx_view);
     }
 }
 
 static void gr_ctx_ignore_cb(GSimpleAction *action, GVariant *param, gpointer ud) {
     (void)action; (void)param; (void)ud;
     if (gr_ctx_word[0] && gr_spell_checker && gr_spell_api.checker_ignore_word) {
+        /* Session-only ignore (enchant_dict_add_to_session), per platform
+           spell-checker convention; nothing is written to disk. */
         gr_spell_api.checker_ignore_word(gr_spell_checker, gr_ctx_word);
+        gr_ctx_refresh_corrections(gr_ctx_view);
     }
+}
+
+static void gr_ctx_peek_cb(GSimpleAction *action, GVariant *param, gpointer ud) {
+    (void)action; (void)param; (void)ud;
+    gr_emit(GR_EV_CLICKED, GR_SLOT_ACTION, 0, 0, "peek");
 }
 
 static void gr_ctx_spell_cb(GSimpleAction *action, GVariant *param, gpointer ud) {
@@ -2084,8 +2464,8 @@ static void gr_ctx_rebuild(GtkWidget *view, GtkTextIter *iter) {
     gboolean misspelled = 0;
     GtkTextTag *tag = (adapter && gr_spell_api.adapter_get_tag)
         ? (GtkTextTag *)gr_spell_api.adapter_get_tag(adapter) : NULL;
-    gboolean on_tag = (tag && iter) ? gtk_text_iter_has_tag(iter, tag) : 0;
-    if (on_tag) {
+    gboolean on_tag = (adapter && tag && iter) ? gtk_text_iter_has_tag(iter, tag) : 0;
+    if (adapter && on_tag) {
         /* Exact misspelled-tag range (the reference behavior). */
         GtkTextIter s = *iter;
         GtkTextIter e = *iter;
@@ -2102,7 +2482,7 @@ static void gr_ctx_rebuild(GtkWidget *view, GtkTextIter *iter) {
             g_free(w);
         }
         misspelled = 1;
-    } else if (iter) {
+    } else if (adapter && iter) {
         /* Fallback: the adapter tag instance is not always the one applied to
            the iter (observed with runtime-loaded libspelling). Expand to the
            GTK word under the pointer and ask the checker directly. */
@@ -2159,46 +2539,53 @@ static void gr_ctx_rebuild(GtkWidget *view, GtkTextIter *iter) {
 
     /* Section 2: dictionary actions, toggle and language submenu. */
     GMenu *actions = g_menu_new();
-    if (misspelled) {
-        g_menu_append(actions, "Add to Dictionary", "grctx.add");
-        g_menu_append(actions, "Ignore Word", "grctx.ignore");
-    }
-    int enabled = (adapter && gr_spell_api.adapter_get_enabled)
-        ? gr_spell_api.adapter_get_enabled(adapter) : 1;
-    g_menu_append(actions, enabled ? "✓ Check Spelling" : "Check Spelling", "grctx.spell");
-
-    GMenu *languages = g_menu_new();
-    const char *current = (adapter && gr_spell_api.adapter_get_language)
-        ? gr_spell_api.adapter_get_language(adapter) : NULL;
-    if (!current || !current[0]) current = gr_spell_default_lang;
-    /* System Default resets to the auto-selected locale code; the concrete
-       active code gets the check in the list below. */
-    gr_ctx_add_string_item(languages, "System Default", "grctx.language", "");
-    void *provider = gr_spell_api.provider_get_default
-        ? gr_spell_api.provider_get_default() : NULL;
-    void *lang_model = (provider && gr_spell_api.provider_list_languages)
-        ? gr_spell_api.provider_list_languages(provider) : NULL;
-    if (lang_model) {
-        unsigned int n = g_list_model_get_n_items(lang_model);
-        for (unsigned int i = 0; i < n; i++) {
-            void *lang = g_list_model_get_item(lang_model, i);
-            const char *code = (lang && gr_spell_api.language_get_code)
-                ? gr_spell_api.language_get_code(lang) : NULL;
-            if (code && code[0]) {
-                char label[160];
-                snprintf(label, sizeof(label), "%s %s",
-                         strcmp(code, current) == 0 ? "✓" : " ", code);
-                gr_ctx_add_string_item(languages, label, "grctx.language", code);
-            }
-            if (lang) g_object_unref(lang);
+    if (adapter) {
+        if (misspelled) {
+            g_menu_append(actions, "Add to Dictionary", "grctx.add");
+            g_menu_append(actions, "Ignore Word", "grctx.ignore");
         }
-        g_object_unref(lang_model);
-    }
-    g_menu_append_submenu(actions, "Spelling Language", (GMenuModel *)languages);
-    g_object_unref(languages);
+        int enabled = (adapter && gr_spell_api.adapter_get_enabled)
+            ? gr_spell_api.adapter_get_enabled(adapter) : 1;
+        g_menu_append(actions, enabled ? "✓ Check Spelling" : "Check Spelling", "grctx.spell");
 
+        GMenu *languages = g_menu_new();
+        const char *current = (adapter && gr_spell_api.adapter_get_language)
+            ? gr_spell_api.adapter_get_language(adapter) : NULL;
+        if (!current || !current[0]) current = gr_spell_default_lang;
+        /* System Default resets to the auto-selected locale code; the concrete
+           active code gets the check in the list below. */
+        gr_ctx_add_string_item(languages, "System Default", "grctx.language", "");
+        void *provider = gr_spell_api.provider_get_default
+            ? gr_spell_api.provider_get_default() : NULL;
+        void *lang_model = (provider && gr_spell_api.provider_list_languages)
+            ? gr_spell_api.provider_list_languages(provider) : NULL;
+        if (lang_model) {
+            unsigned int n = g_list_model_get_n_items(lang_model);
+            for (unsigned int i = 0; i < n; i++) {
+                void *lang = g_list_model_get_item(lang_model, i);
+                const char *code = (lang && gr_spell_api.language_get_code)
+                    ? gr_spell_api.language_get_code(lang) : NULL;
+                if (code && code[0]) {
+                    char label[160];
+                    snprintf(label, sizeof(label), "%s %s",
+                             strcmp(code, current) == 0 ? "✓" : " ", code);
+                    gr_ctx_add_string_item(languages, label, "grctx.language", code);
+                }
+                if (lang) g_object_unref(lang);
+            }
+            g_object_unref(lang_model);
+        }
+        g_menu_append_submenu(actions, "Spelling Language", (GMenuModel *)languages);
+        g_object_unref(languages);
+    }
     g_menu_append_section(gr_ctx_root, NULL, (GMenuModel *)actions);
     g_object_unref(actions);
+
+    /* Section 3: Peek at the construct under the cursor. */
+    GMenu *peek_menu = g_menu_new();
+    g_menu_append(peek_menu, "Peek", "grctx.peek");
+    g_menu_append_section(gr_ctx_root, NULL, (GMenuModel *)peek_menu);
+    g_object_unref(peek_menu);
 }
 
 /* Right-click positions the insert mark at the pointer word (so Add/Ignore
@@ -2225,12 +2612,37 @@ static void gr_spell_right_click_cb(gpointer gesture, int n_press, double x, dou
     gr_ctx_rebuild(view, &at);
 }
 
+static void gr_peek_ctrl_click_cb(gpointer gesture, int n_press, double x, double y,
+                                  gpointer user_data) {
+    (void)n_press;
+    GtkWidget *view = (GtkWidget *)user_data;
+    if (!view) return;
+    unsigned int state = gtk_event_controller_get_current_event_state(
+        (GtkEventController *)gesture);
+    /* GDK_CONTROL_MASK = 1 << 2 */
+    if ((state & 4u) == 0u) return;
+    GtkTextBuffer *b = gtk_text_view_get_buffer((GtkTextView *)view);
+    if (!b) return;
+    GtkTextIter ss, ee;
+    if (gtk_text_buffer_get_selection_bounds(b, &ss, &ee)) return;
+    GtkTextIter at;
+    int bx = 0, by = 0;
+    gtk_text_view_window_to_buffer_coords((GtkTextView *)view, 1 /* WIDGET */,
+                                          (int)x, (int)y, &bx, &by);
+    if (!gtk_text_view_get_iter_at_location((GtkTextView *)view, &at, bx, by)) {
+        gtk_text_buffer_get_iter_at_mark(b, &at, gtk_text_buffer_get_insert(b));
+    }
+    gtk_text_buffer_place_cursor(b, &at);
+    gtk_gesture_set_state((void *)gesture, 1 /* CLAIMED */);
+    gr_emit(GR_EV_CLICKED, GR_SLOT_ACTION, 0, 0, "peek");
+}
+
 /* Install the grctx action group, the dynamic extra menu and the right-click
-   gesture. GTK supplies the standard Cut/Copy/Paste/Select-All items itself. */
+   gesture. GTK supplies the standard Cut/Copy/Paste/Select-All items itself.
+   Installed even without libspelling so Peek and Ctrl+click always work. */
 static void gr_spell_install_view(GtkWidget *view, GtkTextBuffer *buffer) {
-    if (!view || !buffer || !gr_spell_init()) return;
-    void *adapter = g_object_get_data((gpointer)buffer, "gr-spell-adapter");
-    if (!adapter) return;
+    if (!view || !buffer) return;
+    gr_spell_init();
 
     gr_ctx_view = view;
     GSimpleActionGroup *group = g_simple_action_group_new();
@@ -2244,6 +2656,7 @@ static void gr_spell_install_view(GtkWidget *view, GtkTextBuffer *buffer) {
         { "add", NULL, (GCallback)gr_ctx_add_cb },
         { "ignore", NULL, (GCallback)gr_ctx_ignore_cb },
         { "spell", NULL, (GCallback)gr_ctx_spell_cb },
+        { "peek", NULL, (GCallback)gr_ctx_peek_cb },
         { "noop", NULL, (GCallback)gr_ctx_noop_cb },
     };
     for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
@@ -2269,6 +2682,14 @@ static void gr_spell_install_view(GtkWidget *view, GtkTextBuffer *buffer) {
         g_signal_connect_data(click, "pressed", (GCallback)gr_spell_right_click_cb,
                               view, NULL, 0);
         gtk_widget_add_controller(view, click);
+    }
+    GtkEventController *peek_click = gtk_gesture_click_new();
+    if (peek_click) {
+        gtk_gesture_single_set_button(peek_click, 1 /* GDK_BUTTON_PRIMARY */);
+        gtk_event_controller_set_propagation_phase(peek_click, 1 /* CAPTURE */);
+        g_signal_connect_data(peek_click, "pressed", (GCallback)gr_peek_ctrl_click_cb,
+                              view, NULL, 0);
+        gtk_widget_add_controller(view, peek_click);
     }
 }
 
@@ -2819,7 +3240,7 @@ void gr_scrolled_set_vfraction(uint64_t sw, double fraction) {
     gtk_adjustment_set_value(a, fraction * upper);
 }
 
-/* ---- Preview scroll sync (title-channel fraction reporting) ------------- */
+/* ---- Preview scroll sync (line-accurate via source position anchors) ----- */
 
 static void gr_web_title_notify_cb(gpointer obj, gpointer pspec, gpointer data) {
     (void)pspec;
@@ -2831,27 +3252,100 @@ static void gr_web_title_notify_cb(gpointer obj, gpointer pspec, gpointer data) 
     }
 }
 
+static const char *gr_preview_reporter =
+    "(function(){"
+    "function blocks(){return document.querySelectorAll('[data-sourcepos]');}"
+    "function pos(el){var a=el.getAttribute('data-sourcepos')||'';"
+    "var m=a.match(/^(\\d+):\\d+-(\\d+):\\d+$/);return m?[+m[1],+m[2]]:[1,1];}"
+    "window.__grScrollToLine=function(line,total){"
+    "var els=blocks();"
+    "if(!els.length){var max=document.documentElement.scrollHeight-window.innerHeight;"
+    "var f=total>1?Math.max(0,Math.min(1,(line-1)/(total-1))):0;"
+    "window.scrollTo(0,f*max);return;}"
+    "var maxL=1;for(var i=0;i<els.length;i++){var p=pos(els[i]);if(p[1]>maxL)maxL=p[1];}"
+    "var target=Math.max(1,Math.min(maxL,line));"
+    "var prev=null;"
+    "for(var i=0;i<els.length;i++){var el=els[i];var p=pos(el);"
+    "var top=el.getBoundingClientRect().top+window.scrollY;"
+    "if(p[0]<=target)prev={el:el,s:p[0],e:p[1],top:top};}"
+    "var y=0;if(prev){var h=prev.el.getBoundingClientRect().height;"
+    "var span=Math.max(1,prev.e-prev.s);var frac=(target-prev.s)/span;"
+    "y=prev.top+frac*h;}"
+    "var max=document.documentElement.scrollHeight-window.innerHeight;"
+    "y=Math.max(0,Math.min(max,y));window.scrollTo(0,y);};"
+    "if(window.__grs)return;window.__grs=1;var last=0;"
+    "function report(){var now=Date.now();if(now-last<70)return;last=now;"
+    "var els=blocks();"
+    "if(els.length){var maxL=1;var top=window.scrollY+1;var best=null;"
+    "for(var i=0;i<els.length;i++){var el=els[i];var p=pos(el);"
+    "if(p[1]>maxL)maxL=p[1];"
+    "var t=el.getBoundingClientRect().top+window.scrollY;"
+    "if(t<=top)best={el:el,s:p[0],e:p[1],t:t};}"
+    "var line=1;if(best){var h=best.el.getBoundingClientRect().height;"
+    "var span=Math.max(1,best.e-best.s);"
+    "var f=h>0?(top-best.t)/h:0;f=Math.max(0,Math.min(1,f));"
+    "line=Math.round(best.s+f*span);if(line<1)line=1;}"
+    "document.title='grscroll:'+line+':'+maxL;}"
+    "else{var total=parseInt(document.body.getAttribute('data-total-lines')||'0',10);"
+    "var max=document.documentElement.scrollHeight-window.innerHeight;"
+    "var f=max>0?Math.min(1,Math.max(0,window.scrollY/max)):0;"
+    "if(total>1){var ln=Math.round(f*(total-1))+1;"
+    "document.title='grscroll:'+ln+':'+total;}"
+    "else{document.title='grscroll:'+f.toFixed(4);}}}"
+    "window.addEventListener('scroll',report,{passive:true});"
+    "})();";
+
+/* Freeze frame snapshot into a bound GtkPicture (previous rendered frame). */
+static void gr_snapshot_ready(gpointer source, gpointer result, gpointer data);
+typedef struct { WebKitWebView *wv; GtkWidget *pic; } GrSnapCtx;
+
+static void gr_snapshot_ready(gpointer source, gpointer result, gpointer data) {
+    (void)source;
+    GrSnapCtx *ctx = (GrSnapCtx *)data;
+    if (!ctx) return;
+    GError *err = NULL;
+    gpointer texture = webkit_web_view_get_snapshot_finish(ctx->wv, result, &err);
+    if (texture && ctx->pic) {
+        gtk_picture_set_paintable(ctx->pic, texture);
+        g_object_unref(texture);
+    }
+    if (err) g_error_free(err);
+    if (ctx->wv) g_object_unref(ctx->wv);
+    if (ctx->pic) g_object_unref(ctx->pic);
+    free(ctx);
+}
+
+static void gr_web_request_snapshot(WebKitWebView *wv) {
+    if (!wv) return;
+    GtkWidget *pic = (GtkWidget *)g_object_get_data((gpointer)wv, "gr-freeze-pic");
+    if (!pic) return;
+    GrSnapCtx *ctx = (GrSnapCtx *)malloc(sizeof(GrSnapCtx));
+    if (!ctx) return;
+    ctx->wv = (WebKitWebView *)g_object_ref((gpointer)wv);
+    ctx->pic = (GtkWidget *)g_object_ref((gpointer)pic);
+    /* WEBKIT_SNAPSHOT_REGION_VISIBLE = 0, OPTIONS_NONE = 0 */
+    webkit_web_view_get_snapshot(wv, 0, 0, NULL, (GAsyncReadyCallback)gr_snapshot_ready, ctx);
+}
+
 static void gr_web_load_changed_cb(gpointer obj, int event, gpointer data) {
     WebKitWebView *wv = (WebKitWebView *)obj;
     /* WEBKIT_LOAD_FINISHED == 3 */
     if (event != 3) return;
-    static const char *reporter =
-        "(function(){if(window.__grs)return;window.__grs=1;"
-        "var last=0;window.addEventListener('scroll',function(){"
-        "var now=Date.now();if(now-last<70)return;last=now;"
-        "var max=document.documentElement.scrollHeight-window.innerHeight;"
-        "var f=max>0?Math.min(1,Math.max(0,window.scrollY/max)):0;"
-        "document.title='grscroll:'+f.toFixed(4);"
-        "},{passive:true});})();";
-    webkit_web_view_evaluate_javascript(wv, reporter, -1, NULL, NULL, NULL, NULL, NULL);
+    const char *ls = (const char *)g_object_get_data((gpointer)wv, "gr-scroll-line");
     const char *frac = (const char *)g_object_get_data((gpointer)wv, "gr-scroll-frac");
-    if (frac && frac[0]) {
-        char js[320];
+    char js[2048];
+    if (ls && ls[0]) {
         snprintf(js, sizeof(js),
-                 "window.scrollTo(0,(%s)*(document.documentElement.scrollHeight-window.innerHeight));true;",
-                 frac);
-        webkit_web_view_evaluate_javascript(wv, js, -1, NULL, NULL, NULL, NULL, NULL);
+                 "%s;window.__grScrollToLine(%s);true;", gr_preview_reporter, ls);
+    } else if (frac && frac[0]) {
+        snprintf(js, sizeof(js),
+                 "%s;window.scrollTo(0,(%s)*(document.documentElement.scrollHeight-window.innerHeight));true;",
+                 gr_preview_reporter, frac);
+    } else {
+        snprintf(js, sizeof(js), "%s;true;", gr_preview_reporter);
     }
+    webkit_web_view_evaluate_javascript(wv, js, -1, NULL, NULL, NULL, NULL, NULL);
+    gr_web_request_snapshot(wv);
 }
 
 void gr_preview_scroll_setup(uint64_t web, uint32_t slot) {
@@ -2863,6 +3357,23 @@ void gr_preview_scroll_setup(uint64_t web, uint32_t slot) {
                           (gpointer)(uintptr_t)slot, NULL, 0);
 }
 
+static void gr_web_load_finished_emit(gpointer obj, int event, gpointer data) {
+    if (event != 3) return;
+    gr_emit(GR_EV_SIGNAL, (uint32_t)(uintptr_t)data, (int64_t)(uintptr_t)obj, 0, NULL);
+}
+
+void gr_web_connect_load_finished(uint64_t web, uint32_t slot) {
+    if (!web) return;
+    g_signal_connect_data((gpointer)(uintptr_t)web, "load-changed",
+                          (GCallback)gr_web_load_finished_emit,
+                          (gpointer)(uintptr_t)slot, NULL, 0);
+}
+
+void gr_web_bind_freeze(uint64_t web, uint64_t pic) {
+    if (!web) return;
+    g_object_set_data((gpointer)(uintptr_t)web, "gr-freeze-pic", (gpointer)(uintptr_t)pic);
+}
+
 void gr_web_store_scroll_fraction(uint64_t web, double fraction) {
     if (!web) return;
     if (fraction < 0.0) fraction = 0.0;
@@ -2871,6 +3382,29 @@ void gr_web_store_scroll_fraction(uint64_t web, double fraction) {
     snprintf(num, sizeof(num), "%.4f", fraction);
     g_object_set_data_full((gpointer)(uintptr_t)web, "gr-scroll-frac",
                            g_strdup(num), g_free);
+}
+
+void gr_web_store_scroll_line(uint64_t web, int32_t line, int32_t total) {
+    if (!web) return;
+    if (line < 1) line = 1;
+    if (total < 1) total = 1;
+    char num[64];
+    snprintf(num, sizeof(num), "%d,%d", line, total);
+    g_object_set_data_full((gpointer)(uintptr_t)web, "gr-scroll-line",
+                           g_strdup(num), g_free);
+}
+
+void gr_web_scroll_to_line(uint64_t web, int32_t line, int32_t total) {
+    if (!web) return;
+    if (line < 1) line = 1;
+    if (total < 1) total = 1;
+    gr_web_store_scroll_line(web, line, total);
+    char js[320];
+    snprintf(js, sizeof(js),
+             "if(window.__grScrollToLine)window.__grScrollToLine(%d,%d);true;",
+             line, total);
+    webkit_web_view_evaluate_javascript((WebKitWebView *)(uintptr_t)web, js, -1,
+                                        NULL, NULL, NULL, NULL, NULL);
 }
 
 void gr_web_scroll_to_fraction(uint64_t web, double fraction) {
@@ -2884,6 +3418,62 @@ void gr_web_scroll_to_fraction(uint64_t web, double fraction) {
              "window.scrollTo(0,(%.4f)*(document.documentElement.scrollHeight-window.innerHeight));true;",
              fraction);
     webkit_web_view_evaluate_javascript(wv, js, -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+int32_t gr_view_top_line(uint64_t view, uint64_t buf) {
+    (void)buf;
+    if (!view) return 0;
+    GtkTextView *tv = (GtkTextView *)(uintptr_t)view;
+    struct { int x, y, width, height; } rect = {0, 0, 0, 0};
+    gtk_text_view_get_visible_rect(tv, &rect);
+    GtkTextIter it;
+    int line_top = 0;
+    gtk_text_view_get_line_at_y(tv, &it, rect.y, &line_top);
+    return gtk_text_iter_get_line(&it);
+}
+
+void gr_scroll_to_line(uint64_t view, uint64_t buf, int32_t line) {
+    (void)buf;
+    if (!view) return;
+    GtkTextView *tv = (GtkTextView *)(uintptr_t)view;
+    GtkTextBuffer *b = gtk_text_view_get_buffer(tv);
+    if (!b) return;
+    if (line < 0) line = 0;
+    GtkTextIter it;
+    gtk_text_buffer_get_iter_at_offset(b, &it, 0);
+    gtk_text_iter_set_line(&it, line);
+    gtk_text_view_scroll_to_iter((GtkWidget *)tv, &it, 0.0, 1, 0.0, 0.0);
+}
+
+/* ---- Preview chrome widgets: spinner page, frozen-frame picture ----------- */
+
+uint64_t gr_preview_spinner_new(void) {
+    GtkWidget *box = gtk_box_new(1, 12);
+    if (!box) return 0u;
+    gtk_widget_set_valign(box, 3 /* CENTER */);
+    gtk_widget_set_halign(box, 3 /* CENTER */);
+    GtkWidget *spinner = gtk_spinner_new();
+    if (spinner) {
+        gtk_widget_set_size_request(spinner, 32, 32);
+        gtk_spinner_start(spinner);
+        gtk_box_append(box, spinner);
+    }
+    GtkWidget *label = gtk_label_new("Rendering preview\u2026");
+    if (label) {
+        gtk_widget_add_css_class(label, "dim-label");
+        gtk_box_append(box, label);
+    }
+    return (uint64_t)(uintptr_t)box;
+}
+
+uint64_t gr_preview_freeze_new(void) {
+    GtkWidget *pic = gtk_picture_new();
+    if (!pic) return 0u;
+    gtk_picture_set_can_shrink(pic, 1);
+    gtk_picture_set_content_fit(pic, 0 /* FILL */);
+    gtk_widget_set_hexpand(pic, 1);
+    gtk_widget_set_vexpand(pic, 1);
+    return (uint64_t)(uintptr_t)pic;
 }
 
 /* ---- Preview context menu: drop navigation entries (§5) ------------------ */

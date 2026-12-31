@@ -32,6 +32,10 @@ const SLOT_PREVIEW_SCROLL: u32 = 63u32
 const SLOT_DND: u32 = 64u32
 const SLOT_SPELL_LANG: u32 = 52u32
 const SLOT_RECOVERY_DIALOG_CLOSE: u32 = 53u32
+const SLOT_PREVIEW_LOADED: u32 = 65u32
+const SLOT_PEEK_RESULT: u32 = 68u32
+const SLOT_PEEK_LINK: u32 = 69u32
+const SLOT_PEEK_CLOSED: u32 = 70u32
 const SLOT_WIN_CLOSE: u32 = 2u32
 const SLOT_APP_OPEN: u32 = 54u32
 const SLOT_HOVER_TOP: u32 = 65u32
@@ -44,6 +48,8 @@ struct Handles {
     view: u64 = 0u64
     warning_page: u64 = 0u64
     preview_holder: u64 = 0u64
+    preview_spinner: u64 = 0u64
+    preview_freeze: u64 = 0u64
     editor_scroll: u64 = 0u64
     hpaned: u64 = 0u64
     overlay: u64 = 0u64
@@ -150,6 +156,23 @@ struct AppState {
     prefs_format_box: u64 = 0u64
     prefs_security_box: u64 = 0u64
     aux_holder: u64 = 0u64
+    aux_spinner: u64 = 0u64
+    aux_freeze: u64 = 0u64
+    aux_warn: u64 = 0u64
+    preview_rendered: bool = false
+    preview_pending_load: bool = false
+    last_preview_target: u64 = 0u64
+    last_editor_line: i32 = -1i32
+    peek_pop: u64 = 0u64
+    peek_stack: u64 = 0u64
+    peek_web: u64 = 0u64
+    peek_spinner_due_ms: u64 = 0u64
+    peek_word: str = ""
+    peek_lbl: u64 = 0u64
+    peek_pending: bool = false
+    peek_popover_parent: u64 = 0u64
+    hl_cache: HighlightCache = HighlightCache.new()
+    stats_cache: StatsCache = StatsCache.new()
     font_px: u64 = 16u64
     col_margin: i32 = 72i32
     last_layout_width: u64 = 0u64
@@ -202,6 +225,16 @@ priv fn update_status(h: Handles, st: AppState) needs { Shim, std.sys.Env } {
     menu_button_set_label_s(h.stats_btn, label)
 }
 
+priv fn update_status_cached(h: Handles, mut st: AppState) needs { Shim, std.sys.Env } {
+    if h.stats_btn == 0u64 { return }
+    let text = get_text(h.buf)
+    let total = stats_cache_update(mut st.stats_cache, text.clone())
+    let (s, e, _c) = buffer_sel(h.buf)
+    let selected: Option<Stats> = if e > s { .Some(compute(char_slice(text, s, e))) } else { .None }
+    let label = stat_label_for(st.prefs.default_statistic.clone(), total, selected)
+    menu_button_set_label_s(h.stats_btn, label)
+}
+
 /// Rebuild the statistics popover rows with a marker on the current default.
 priv fn rebuild_stats_popover(h: Handles, st: AppState) needs { Shim } {
     if h.stats_box == 0u64 { return }
@@ -232,7 +265,7 @@ priv fn apply_code_mode(h: Handles, mut st: AppState, on: bool) needs { Shim } {
     Shim.widget_set_action_active(h.code_btn, if on { 1i32 } else { 0i32 })
     Shim.source_view_set_options(h.view, if on { 1i32 } else { 0i32 }, 0i32, 80i32, 4i32, 0i32)
     let text = get_text(h.buf)
-    update_highlight(h, text, on)
+    update_highlight(h, mut st, text, on)
     if st.focus_active { update_focus(h, text) }
 }
 
@@ -277,12 +310,30 @@ priv fn shimmer_span_tag(kind: SpanKind) -> str {
     }
 }
 
-priv fn update_highlight(h: Handles, text: str, code_mode: bool) needs { Shim } {
-    Shim.buffer_clear_markup(h.buf)
-    let spans = scan(text, code_mode)
-    for s in spans {
+priv fn tag_highlight_line(h: Handles, st: AppState, line: u64) needs { Shim } {
+    Shim.buffer_clear_markup_line(h.buf, line.to_i32())
+    let entry = st.hl_cache.entries[line]
+    for s in entry.spans {
         let tag = shimmer_span_tag(s.kind)
-        buffer_apply_tag_s(h.buf, tag, s.start.to_i32(), s.end.to_i32())
+        buffer_apply_tag_line_s(h.buf, tag, line.to_i32(), s.start.to_i32(), s.end.to_i32())
+    }
+    // A setext underline on the next line turns this entire line into an H2.
+    if line + 1u64 < st.hl_cache.entries.len() {
+        if st.hl_cache.entries[line + 1u64].setext_prev > 0u64 {
+            buffer_apply_tag_whole_line_s(h.buf, "md-heading", line.to_i32())
+        }
+    }
+}
+
+priv fn update_highlight(h: Handles, mut st: AppState, text: str, code_mode: bool) needs { Shim } {
+    let ranges = highlight_cache_update(mut st.hl_cache, text, code_mode)
+    for r in ranges {
+        let (first, last) = r
+        let line = first
+        while line <= last && line < st.hl_cache.entries.len() {
+            tag_highlight_line(h, st, line)
+            line += 1u64
+        }
     }
 }
 
@@ -303,37 +354,62 @@ priv fn clear_focus(h: Handles) needs { Shim } {
     buffer_dim_outside_s(h.buf, 0i32, 0i32, 0i32)
 }
 
+priv fn preview_show_page(h: Handles, st: AppState, page: str) needs { Shim } {
+    let holder = if st.preview_win != 0u64 { st.aux_holder } else { h.preview_holder }
+    if holder != 0u64 { stack_set_visible_child_name_s(holder, page) }
+}
+
 priv fn update_preview(h: Handles, mut st: AppState) needs { Shim, std.sys.Process } {
     let target = if st.preview_win != 0u64 { st.aux_web } else { st.web }
     if target == 0u64 { return }
-    let mapped = Shim.widget_get_mapped(target)
-    if mapped == 0i32 || Shim.widget_get_width(target) <= 1i32 { return }
     let windowed = st.preview_win != 0u64
+    let holder_for_check = if windowed { st.aux_holder } else { h.preview_holder }
+    if holder_for_check == 0u64 { return }
+    // Check the stack holder, not the web view: the web view is hidden behind
+    // the spinner/freeze/warning page while a load is pending.
+    let mapped = Shim.widget_get_mapped(holder_for_check)
+    if mapped == 0i32 || Shim.widget_get_width(holder_for_check) <= 1i32 { return }
     if st.security_level == .Ask {
         // Security warning page (§5): no HTML is rendered until the user
         // chooses a level for this file. The windowed preview owns its own
         // warning stack page with the same two choices.
-        if windowed {
-            if st.aux_holder != 0u64 { stack_set_visible_child_name_s(st.aux_holder, "warn") }
-        } else {
-            stack_set_visible_child_name_s(h.preview_holder, "warn")
-        }
+        preview_show_page(h, st, "warn")
         st.preview_dirty = false
+        st.preview_pending_load = false
         st.last_preview_ms = Shim.monotonic_ms()
         return
+    }
+    if st.last_preview_target != target {
+        st.preview_rendered = false
+        st.last_preview_target = target
+        st.last_editor_line = -1i32
     }
     let text = get_text(h.buf)
     let restricted = security_restricted(st.security_level)
     Shim.web_view_set_security(target, if restricted { 0i32 } else { 1i32 }, 1i32)
     let system_dark = Shim.color_scheme_dark() != 0i32
     let html = render_preview_for_scheme(text, restricted, st.prefs.scheme.clone(), system_dark)
-    if windowed {
-        if st.aux_holder != 0u64 { stack_set_visible_child_name_s(st.aux_holder, "web") }
+    // Remember the editor's top line so the new render restores there once
+    // WebKit finishes loading (the injected reporter maps it via sourcepos).
+    if st.prefs.sync_scroll {
+        let top_line = Shim.view_top_line(h.view, h.buf)
+        let total_lines = Shim.buffer_get_line_count(h.buf)
+        let safe_total = if total_lines < 1i32 { 1i32 } else { total_lines }
+        let safe_line = if top_line < 0i32 { 0i32 } else { top_line + 1i32 }
+        Shim.web_store_scroll_line(target, safe_line, safe_total)
+        st.last_editor_line = top_line
+    }
+    // While reloading, the previous render stays visible as a frozen frame
+    // (captured on load-finished) and crossfades into the new render; on the
+    // very first render a spinner page is shown instead (§3).
+    if st.preview_rendered {
+        preview_show_page(h, st, "freeze")
     } else {
-        stack_set_visible_child_name_s(h.preview_holder, "web")
+        preview_show_page(h, st, "spinner")
     }
     let base = file_uri_dir(st.current_path.clone())
     web_view_load_html_base_s(target, html, base)
+    st.preview_pending_load = true
     st.preview_dirty = false
     st.last_preview_ms = Shim.monotonic_ms()
 }
@@ -395,13 +471,14 @@ priv fn open_path(h: Handles, mut st: AppState, path: str) needs { Shim, std.sys
                 apply_code_mode(h, mut st, want_code)
             } else {
                 let loaded = get_text(h.buf)
-                update_highlight(h, loaded, st.code_mode)
+                update_highlight(h, mut st, loaded, st.code_mode)
                 if st.focus_active { update_focus(h, loaded) }
             }
             // Per-file spell language, then monitor external changes.
             sync_file_spell_language(h, mut st, path.clone())
             file_watch_s(h.ctx, path.clone())
             if st.preview_visible {
+                st.preview_rendered = false
                 st.preview_dirty = true
                 st.last_preview_ms = 0u64
             }
@@ -708,6 +785,10 @@ priv fn close_preview_window(h: Handles, mut st: AppState) needs { Shim } {
         st.preview_win = 0u64
         st.aux_web = 0u64
         st.aux_holder = 0u64
+        st.aux_spinner = 0u64
+        st.aux_freeze = 0u64
+        st.aux_warn = 0u64
+        st.last_preview_target = 0u64
         Shim.window_close(w)
     }
 }
@@ -762,15 +843,26 @@ priv fn apply_preview_mode(h: Handles, mut st: AppState, mode: PreviewMode) need
                     Shim.widget_set_expand(aux, 1i32, 1i32)
                     Shim.widget_set_visible(aux, 1i32)
                     let aux_warn = build_security_warning_page()
+                    let aux_spinner = Shim.preview_spinner_new()
+                    let aux_freeze = Shim.preview_freeze_new()
+                    Shim.web_bind_freeze(aux, aux_freeze)
+                    Shim.web_connect_load_finished(aux, SLOT_PREVIEW_LOADED)
                     let holder = Shim.stack_new()
                     stack_add_named_s(holder, aux, "web")
                     stack_add_named_s(holder, aux_warn, "warn")
+                    stack_add_named_s(holder, aux_spinner, "spinner")
+                    stack_add_named_s(holder, aux_freeze, "freeze")
                     Shim.stack_set_transition(holder, 1i32, 180u32)
                     Shim.widget_set_expand(holder, 1i32, 1i32)
                     Shim.window_set_child(w, holder)
                     st.preview_win = w
                     st.aux_web = aux
                     st.aux_holder = holder
+                    st.aux_spinner = aux_spinner
+                    st.aux_freeze = aux_freeze
+                    st.aux_warn = aux_warn
+                    st.preview_rendered = false
+                    st.last_preview_target = 0u64
                     Shim.window_present(w)
                 }
             } else {
@@ -792,6 +884,7 @@ priv fn toggle_preview_action(h: Handles, mut st: AppState) needs { Shim } {
         st.security_level = evaluate_security(text, is_new, st.security_policy)
         let mode = st.preview_mode
         apply_preview_mode(h, mut st, mode)
+        st.last_editor_line = -1i32
         st.preview_dirty = true
         st.last_preview_ms = 0u64
     } else {
@@ -801,8 +894,11 @@ priv fn toggle_preview_action(h: Handles, mut st: AppState) needs { Shim } {
 
 priv fn choose_security(h: Handles, mut st: AppState, level: SecurityLevel) needs { Shim } {
     st.security_level = level
-    stack_set_visible_child_name_s(h.preview_holder, "web")
-    if st.aux_holder != 0u64 { stack_set_visible_child_name_s(st.aux_holder, "web") }
+    if st.preview_rendered {
+        preview_show_page(h, st, "freeze")
+    } else {
+        preview_show_page(h, st, "spinner")
+    }
     st.preview_dirty = true
     st.last_preview_ms = 0u64
 }
@@ -1017,7 +1113,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
     if want_code != st.code_mode {
         apply_code_mode(h, mut st, want_code)
     } else {
-        update_highlight(h, text.clone(), st.code_mode)
+        update_highlight(h, mut st, text.clone(), st.code_mode)
         if st.focus_active { update_focus(h, text.clone()) }
     }
     sync_file_spell_language(h, mut st, flow.path.clone())
@@ -1163,7 +1259,7 @@ priv fn reset_document(h: Handles, mut st: AppState) needs { Shim, std.sys.Fs, s
     update_title(h, st)
     update_status(h, st)
     let text = get_text(h.buf)
-    update_highlight(h, text, st.code_mode)
+    update_highlight(h, mut st, text, st.code_mode)
     if st.focus_active { update_focus(h, text) }
     if st.preview_visible {
         st.preview_dirty = true
@@ -1702,6 +1798,10 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
             st.preview_win = 0u64
             st.aux_web = 0u64
             st.aux_holder = 0u64
+            st.aux_spinner = 0u64
+            st.aux_freeze = 0u64
+            st.aux_warn = 0u64
+            st.last_preview_target = 0u64
             if st.preview_visible { toggle_preview_action(h, mut st) }
         }
         return
@@ -1786,6 +1886,8 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
             } else {
                 let _ = save_to(h, mut st, target)
             }
+        } else if text == "peek" {
+            open_peek_at_cursor(h, mut st)
         } else if text == "security_restricted" {
             choose_security(h, mut st, .Restricted)
         } else if text == "security_unrestricted" {
@@ -2098,22 +2200,273 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
     } else if ev.kind == gobject.EV_VALUE_CHANGED && ev.slot == SLOT_RECENTS_SEARCH {
         st.recent_query = text.clone()
         rebuild_recents(h, mut st)
-    } else if ev.kind == gobject.EV_VALUE_CHANGED && ev.slot == SLOT_PREVIEW_SCROLL {
-        let frac = try { std.num.parse_f64(text.clone())? } catch {
-            std.Malformed { .. } => -1.0f64
+    } else if ev.kind == gobject.EV_SIGNAL && ev.slot == SLOT_PEEK_CLOSED {
+        let closed = if ev.a < 0i64 { 0u64 } else { ev.a.to_u64() }
+        if closed == 0u64 || closed == st.peek_pop {
+            st.peek_pop = 0u64
+            st.peek_stack = 0u64
+            st.peek_web = 0u64
+            st.peek_lbl = 0u64
+            st.peek_spinner_due_ms = 0u64
+            st.peek_word = ""
+            st.peek_pending = false
         }
-        if frac >= 0.0f64 {
-            Shim.scrolled_set_vfraction(h.editor_scroll, frac)
-            // Adopt the resulting fraction so the editor->preview poll does
-            // not immediately echo the same scroll back, and remember it so
-            // the next preview reload restores this position too.
-            st.last_editor_frac = Shim.scrolled_get_vfraction(h.editor_scroll)
-            let active_web = if st.preview_win != 0u64 { st.aux_web } else { st.web }
-            if active_web != 0u64 { Shim.web_store_scroll_fraction(active_web, frac) }
+    } else if ev.kind == gobject.EV_SIGNAL && ev.slot == SLOT_PEEK_LINK {
+        let loaded = if ev.a < 0i64 { 0u64 } else { ev.a.to_u64() }
+        if st.peek_pop != 0u64 && loaded != 0u64 && loaded == st.peek_web {
+            st.peek_pending = false
+            st.peek_spinner_due_ms = 0u64
+            if st.peek_stack != 0u64 { stack_set_visible_child_name_s(st.peek_stack, "linkweb") }
+        }
+    } else if ev.kind == gobject.EV_VALUE_CHANGED && ev.slot == SLOT_PEEK_RESULT {
+        if st.peek_pop != 0u64 {
+            st.peek_pending = false
+            st.peek_spinner_due_ms = 0u64
+            if ev.a != 0i64 {
+                peek_show_error(mut st, "Not found (the dictionary service is unreachable).")
+            } else {
+                let defs = parse_dict_response(text)
+                if defs.len() == 0u64 {
+                    peek_show_error(mut st, "No entry for “${st.peek_word}”.")
+                } else {
+                    let body = format_definitions(defs)
+                    let word = st.peek_word.clone()
+                    peek_show_text(mut st, word, body)
+                }
+            }
+        }
+    } else if ev.kind == gobject.EV_SIGNAL && ev.slot == SLOT_PREVIEW_LOADED {
+        let finished_web = if ev.a < 0i64 { 0u64 } else { ev.a.to_u64() }
+        let active = if st.preview_win != 0u64 { st.aux_web } else { st.web }
+        if finished_web != 0u64 && finished_web == active {
+            st.preview_pending_load = false
+            st.preview_rendered = true
+            preview_show_page(h, st, "web")
+            // Adopt the editor's current top line so the next sync poll does
+            // not immediately echo a stale position back into the preview.
+            if st.prefs.sync_scroll {
+                st.last_editor_line = Shim.view_top_line(h.view, h.buf)
+            }
+        }
+    } else if ev.kind == gobject.EV_VALUE_CHANGED && ev.slot == SLOT_PREVIEW_SCROLL {
+        let active_web = if st.preview_win != 0u64 { st.aux_web } else { st.web }
+        let total_editor = Shim.buffer_get_line_count(h.buf)
+        let total_e = if total_editor < 1i32 { 1i32 } else { total_editor }
+        let handled = false
+        if text.contains(":") {
+            let parts = text.split(":")
+            if parts.len() == 2u64 {
+                let src_line = try { std.num.parse_u64(parts[0u64].clone())? } catch {
+                    std.Malformed { .. } => 1000000000u64
+                    std.Overflow { .. } => 1000000000u64
+                }
+                let src_max = try { std.num.parse_u64(parts[1u64].clone())? } catch {
+                    std.Malformed { .. } => 1u64
+                    std.Overflow { .. } => 1u64
+                }
+                if src_line <= 100000000u64 && src_max >= 1u64 {
+                    let max_u = if src_max < 1u64 { 1u64 } else { src_max }
+                    let te_u = total_e.to_u64()
+                    let target_line = if max_u <= 1u64 || te_u <= 1u64 {
+                        0u64
+                    } else {
+                        let l0 = if src_line > 0u64 { src_line - 1u64 } else { 0u64 }
+                        let num = l0 * (te_u - 1u64)
+                        let den = max_u - 1u64
+                        let rounded = (num + den / 2u64) / den
+                        if rounded > te_u - 1u64 { te_u - 1u64 } else { rounded }
+                    }
+                    Shim.scroll_to_line(h.view, h.buf, target_line.to_i32())
+                    st.last_editor_line = Shim.view_top_line(h.view, h.buf)
+                    if active_web != 0u64 {
+                        Shim.web_store_scroll_line(active_web,
+                            if src_line < 1u64 { 1i32 } else { src_line.to_i32() },
+                            max_u.to_i32())
+                    }
+                    handled = true
+                }
+            }
+        }
+        if !handled {
+            let frac = try { std.num.parse_f64(text.clone())? } catch {
+                std.Malformed { .. } => -1.0f64
+            }
+            if frac >= 0.0f64 {
+                let max_idx = if total_e > 1i32 { total_e - 1i32 } else { 0i32 }
+                let target = (frac * max_idx.to_f64() + 0.5f64).to_i32()
+                let clamped = if target < 0i32 { 0i32 } else if target > max_idx { max_idx } else { target }
+                Shim.scroll_to_line(h.view, h.buf, clamped)
+                st.last_editor_line = Shim.view_top_line(h.view, h.buf)
+                if active_web != 0u64 { Shim.web_store_scroll_fraction(active_web, frac) }
+            }
         }
     } else if ev.kind == gobject.EV_TEXT_CHANGED && ev.slot == SLOT_BUFFER {
         handle_text_changed(h, mut st)
     }
+}
+
+// ---- Inline peek popovers (03-behavior/11-inline-previews.md) -------------
+
+priv fn peek_clear(mut st: AppState) needs { Shim } {
+    if st.peek_pop != 0u64 {
+        Shim.popover_popdown(st.peek_pop)
+    }
+    st.peek_pop = 0u64
+    st.peek_stack = 0u64
+    st.peek_web = 0u64
+    st.peek_lbl = 0u64
+    st.peek_spinner_due_ms = 0u64
+    st.peek_word = ""
+    st.peek_pending = false
+}
+
+priv fn peek_show_text(mut st: AppState, title: str, body: str) needs { Shim } {
+    if st.peek_stack == 0u64 { return }
+    let scroll = Shim.scrolled_window_new()
+    Shim.scrolled_window_set_policy(scroll, 2i32, 1i32)
+    let box = Shim.box_new(1i32, 8i32)
+    Shim.widget_set_margins(box, 12i32, 12i32, 12i32, 12i32)
+    let heading = label_new_s(title)
+    Shim.label_set_xalign(heading, 0.0f32)
+    widget_add_css_class_s(heading, "heading")
+    Shim.box_append(box, heading)
+    let lbl = label_new_s(body)
+    Shim.label_set_xalign(lbl, 0.0f32)
+    Shim.label_set_wrap(lbl, 1i32)
+    Shim.label_set_wrap_mode(lbl, 2i32) // PANGO_WRAP_WORD_CHAR
+    Shim.label_set_selectable(lbl, 1i32)
+    Shim.box_append(box, lbl)
+    Shim.scrolled_window_set_child(scroll, box)
+    stack_add_named_s(st.peek_stack, scroll, "content")
+    Shim.stack_set_visible_child_name(st.peek_stack, "content")
+}
+
+priv fn peek_show_error(mut st: AppState, message: str) needs { Shim } {
+    if st.peek_stack == 0u64 { return }
+    if st.peek_lbl != 0u64 {
+        label_set_text_s(st.peek_lbl, message)
+    }
+    Shim.stack_set_visible_child_name(st.peek_stack, "error")
+}
+
+priv fn peek_show_widget(mut st: AppState, child: u64) needs { Shim } {
+    if st.peek_stack == 0u64 || child == 0u64 { return }
+    let scroll = Shim.scrolled_window_new()
+    Shim.scrolled_window_set_policy(scroll, 1i32, 1i32)
+    Shim.scrolled_window_set_child(scroll, child)
+    stack_add_named_s(st.peek_stack, scroll, "content")
+    Shim.stack_set_visible_child_name(st.peek_stack, "content")
+}
+
+priv fn open_peek_at_cursor(h: Handles, mut st: AppState) needs { Shim } {
+    let line_no = Shim.buffer_get_line_at_cursor(h.buf)
+    let col = Shim.buffer_get_column_at_cursor(h.buf)
+    let line_text = current_line_text(h.buf, line_no)
+    let col_u = if col < 0i32 { 0u64 } else { col.to_u64() }
+    let target = match detect_peek(line_text, col_u.clone()) {
+        .Some(t) => t,
+        .None => { return }
+    }
+    // Close any previous peek (reopening recomputes content, §2).
+    peek_clear(mut st)
+    let px = 0i32
+    let py = 0i32
+    let pw = 12i32
+    let ph = 18i32
+    if Shim.view_cursor_rect(h.view, h.buf, mut px, mut py, mut pw, mut ph) == 0i32 { return }
+    let pop = Shim.popover_new_anchored(h.view, px, py, pw, ph)
+    if pop == 0u64 { return }
+    let stack = Shim.stack_new()
+    Shim.widget_set_size_request(stack, 400i32, 300i32)
+    let blank = Shim.box_new(1i32, 0i32)
+    let loading = Shim.preview_spinner_new()
+    let error_box = Shim.box_new(1i32, 12i32)
+    Shim.widget_set_align(error_box, 3i32, 3i32)
+    Shim.widget_set_margins(error_box, 12i32, 12i32, 12i32, 12i32)
+    let err_lbl = label_new_s("")
+    Shim.label_set_wrap(err_lbl, 1i32)
+    Shim.label_set_wrap_mode(err_lbl, 2i32)
+    Shim.label_set_selectable(err_lbl, 1i32)
+    Shim.widget_set_size_request(err_lbl, 360i32, -1i32)
+    Shim.box_append(error_box, err_lbl)
+    stack_add_named_s(stack, blank, "blank")
+    stack_add_named_s(stack, loading, "loading")
+    stack_add_named_s(stack, error_box, "error")
+    Shim.stack_set_visible_child_name(stack, "blank")
+    Shim.popover_set_child(pop, stack)
+    Shim.popover_connect_closed(pop, SLOT_PEEK_CLOSED)
+    st.peek_pop = pop
+    st.peek_stack = stack
+    st.peek_lbl = err_lbl
+    st.peek_spinner_due_ms = Shim.monotonic_ms() + 150u64
+    st.peek_pending = false
+    st.peek_web = 0u64
+    st.peek_word = ""
+    Shim.popover_popup(pop)
+    match target {
+        .Math { formula, display } => {
+            let (rc, widget) = peek_math_picture_s(formula.clone(), display)
+            if rc == 1i32 {
+                peek_show_error(mut st, "LaTeX is not installed. Install texlive to preview formulas.")
+            } else if rc != 0i32 || widget == 0u64 {
+                peek_show_error(mut st, "Invalid formula: “${formula}”")
+            } else {
+                peek_show_widget(mut st, widget)
+            }
+        }
+        .Image { path } => {
+            if path.starts_with("http://") || path.starts_with("https://") {
+                open_peek_link(mut st, path)
+            } else {
+                let decoded = url_unquote(path.clone())
+                let folder = doc_folder(st.current_path.clone())
+                let resolved = if decoded.starts_with("/") || folder.is_empty() {
+                    decoded.clone()
+                } else {
+                    std.path.join(folder, decoded.clone())
+                }
+                let pic = picture_new_from_file_s(resolved)
+                if pic == 0u64 {
+                    peek_show_error(mut st, "Image not found: ${decoded}")
+                } else {
+                    peek_show_widget(mut st, pic)
+                }
+            }
+        }
+        .Link { url } => {
+            open_peek_link(mut st, url)
+        }
+        .Footnote { id } => {
+            let full = get_text(h.buf)
+            match footnote_definition(full, id.clone()) {
+                .Some(def) => peek_show_text(mut st, "^${id}", def),
+                .None => peek_show_error(mut st, "No matching footnote “[^${id}]”."),
+            }
+        }
+        .Word { word } => {
+            st.peek_word = word.clone()
+            st.peek_pending = true
+            dict_lookup_async_s(SLOT_PEEK_RESULT, word)
+        }
+    }
+}
+
+priv fn open_peek_link(mut st: AppState, url: str) needs { Shim } {
+    let final_url = if url.contains("://") { url.clone() } else { "http://${url}" }
+    let web = Shim.web_view_new()
+    if web == 0u64 {
+        peek_show_error(mut st, "Could not open link preview")
+        return
+    }
+    Shim.web_view_set_security(web, 1i32, 1i32)
+    Shim.web_view_set_zoom(web, 0.5f64)
+    Shim.web_connect_load_finished(web, SLOT_PEEK_LINK)
+    Shim.widget_set_expand(web, 1i32, 1i32)
+    Shim.widget_set_visible(web, 1i32)
+    stack_add_named_s(st.peek_stack, web, "linkweb")
+    st.peek_web = web
+    st.peek_pending = true
+    web_view_load_uri_s(web, final_url)
 }
 
 // ---- Appearance, preferences, recents, tutorial, drag-and-drop -----------
@@ -2380,7 +2733,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
     update_title(h, st)
     update_status(h, st)
     let text = get_text(h.buf)
-    update_highlight(h, text, st.code_mode)
+    update_highlight(h, mut st, text, st.code_mode)
     if st.focus_active { update_focus(h, text) }
     if st.preview_visible {
         st.preview_dirty = true
@@ -2886,9 +3239,15 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         // it unpainted under X11/cairo; GtkPaned + GtkStack keep it visible in
         // the same parent for its whole lifetime (the split is collapsed at
         // position 1000000 when preview is off).
+        let preview_spinner = Shim.preview_spinner_new()
+        let preview_freeze = Shim.preview_freeze_new()
+        Shim.web_bind_freeze(web, preview_freeze)
+        Shim.web_connect_load_finished(web, SLOT_PREVIEW_LOADED)
         let preview_holder = Shim.stack_new()
         stack_add_named_s(preview_holder, web, "web")
         stack_add_named_s(preview_holder, warning_page, "warn")
+        stack_add_named_s(preview_holder, preview_spinner, "spinner")
+        stack_add_named_s(preview_holder, preview_freeze, "freeze")
         stack_set_visible_child_name_s(preview_holder, "web")
         Shim.stack_set_transition(preview_holder, 1i32, 180u32)
         Shim.widget_set_expand(preview_holder, 1i32, 1i32)
@@ -3061,6 +3420,8 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
             view: view,
             warning_page: warning_page,
             preview_holder: preview_holder,
+            preview_spinner: preview_spinner,
+            preview_freeze: preview_freeze,
             editor_scroll: editor_scroll,
             hpaned: hpaned,
             overlay: overlay,
@@ -3247,7 +3608,6 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 }
                 i += 1u64
             }
-
             // Process cross-window requests (spawn, routed open, close, quit,
             // shared preference broadcast) in bounded passes.
             let changed = true
@@ -3321,11 +3681,19 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if ss[wi].highlight_dirty && now >= ss[wi].highlight_due_ms {
                     ss[wi].highlight_dirty = false
                     let hl_text = get_text(h.buf)
-                    update_highlight(h, hl_text, ss[wi].code_mode)
+                    update_highlight(h, mut ss[wi], hl_text, ss[wi].code_mode)
                 }
                 if ss[wi].stats_dirty && now >= ss[wi].stats_due_ms {
                     ss[wi].stats_dirty = false
-                    update_status(h, ss[wi])
+                    update_status_cached(h, mut ss[wi])
+                }
+                if ss[wi].peek_pop != 0u64 && ss[wi].peek_spinner_due_ms != 0u64 && now >= ss[wi].peek_spinner_due_ms {
+                    let due_ms = ss[wi].peek_spinner_due_ms
+                    ss[wi].peek_spinner_due_ms = 0u64
+                    if ss[wi].peek_pending && ss[wi].peek_stack != 0u64 && Shim.widget_get_mapped(ss[wi].peek_pop) != 0i32 {
+                        stack_set_visible_child_name_s(ss[wi].peek_stack, "loading")
+                    }
+                    let _ = due_ms
                 }
                 if ss[wi].preview_visible && ss[wi].preview_dirty {
                     let due = ss[wi].last_preview_ms == 0u64 || now >= ss[wi].last_preview_ms + 200u64
@@ -3350,17 +3718,14 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 if ss[wi].preview_visible && ss[wi].prefs.sync_scroll
                     && now >= ss[wi].last_scroll_poll_ms + 40u64 {
                     ss[wi].last_scroll_poll_ms = now
-                    let editor_frac = Shim.scrolled_get_vfraction(h.editor_scroll)
-                    let delta = if editor_frac > ss[wi].last_editor_frac {
-                        editor_frac - ss[wi].last_editor_frac
-                    } else {
-                        ss[wi].last_editor_frac - editor_frac
-                    }
-                    if delta > 0.003f64 {
-                        ss[wi].last_editor_frac = editor_frac
-                        let scroll_target = if ss[wi].preview_win != 0u64 { ss[wi].aux_web } else { ss[wi].web }
-                        if scroll_target != 0u64 {
-                            Shim.web_scroll_to_fraction(scroll_target, editor_frac)
+                    let scroll_target = if ss[wi].preview_win != 0u64 { ss[wi].aux_web } else { ss[wi].web }
+                    if scroll_target != 0u64 && ss[wi].preview_rendered && !ss[wi].preview_pending_load {
+                        let top = Shim.view_top_line(h.view, h.buf)
+                        if top >= 0i32 && top != ss[wi].last_editor_line {
+                            ss[wi].last_editor_line = top
+                            let total = Shim.buffer_get_line_count(h.buf)
+                            let safe_total = if total < 1i32 { 1i32 } else { total }
+                            Shim.web_scroll_to_line(scroll_target, top + 1i32, safe_total)
                         }
                     }
                 }

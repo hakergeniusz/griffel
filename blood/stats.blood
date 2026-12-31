@@ -428,6 +428,133 @@ pub fn strip_markup(text: str) -> str {
     out
 }
 
+// ---- Incremental per-line statistics cache ------------------------------
+
+@derive(Copy, Eq)
+pub struct StatsState {
+    pub in_fence: bool = false
+    pub prev_blank: bool = true
+}
+
+pub struct StatsLine {
+    pub hash: u64 = 0u64
+    pub in_state: StatsState = StatsState {}
+    pub out_state: StatsState = StatsState {}
+    pub chars: u64 = 0u64
+    pub words: u64 = 0u64
+    pub tokens: u64 = 0u64
+    pub sentences: u64 = 0u64
+    pub para_start: u64 = 0u64
+    pub dropped: bool = false
+}
+
+pub struct StatsCache {
+    pub entries: Vec<StatsLine> = []
+    pub totals: Stats = Stats {}
+}
+
+pub fn StatsCache.new() -> StatsCache {
+    StatsCache {}
+}
+
+priv fn stats_process_line(line: str, st: StatsState) -> (StatsLine, StatsState) {
+    let (stripped, next_fence, dropped) = strip_one_line(line, st.in_fence)
+    if dropped {
+        return (
+            StatsLine {
+                hash: line_content_hash(line),
+                in_state: st,
+                out_state: StatsState { in_fence: next_fence, prev_blank: st.prev_blank },
+                dropped: true,
+            },
+            StatsState { in_fence: next_fence, prev_blank: st.prev_blank },
+        )
+    }
+    let blank = stripped.trim().is_empty()
+    let out = StatsState { in_fence: next_fence, prev_blank: blank }
+    let para = if !blank && st.prev_blank { 1u64 } else { 0u64 }
+    (
+        StatsLine {
+            hash: line_content_hash(line),
+            in_state: st,
+            out_state: out,
+            chars: count_characters(stripped.clone()),
+            words: count_words(stripped.clone()),
+            tokens: count_tokens(stripped.clone()),
+            sentences: count_sentences(stripped.clone()),
+            para_start: para,
+            dropped: false,
+        },
+        out,
+    )
+}
+
+priv fn stats_cache_retotal(mut cache: StatsCache) -> Stats {
+    let chars = 0u64
+    let words = 0u64
+    let tokens = 0u64
+    let sentences = 0u64
+    let paras = 0u64
+    for e in cache.entries {
+        if !e.dropped {
+            chars += e.chars
+            words += e.words
+            tokens += e.tokens
+            sentences += e.sentences
+            paras += e.para_start
+        }
+    }
+    cache.totals = Stats {
+        characters: chars,
+        words: words,
+        tokens: tokens,
+        sentences: sentences,
+        paragraphs: paras,
+    }
+    cache.totals
+}
+
+/// Sync the incremental stats line cache with `text` and return totals.
+pub fn stats_cache_update(mut cache: StatsCache, text: str) -> Stats {
+    let lines = text.split("\n")
+    let count = lines.len()
+    if cache.entries.len() != count {
+        let fresh: Vec<StatsLine> = []
+        let state = StatsState {}
+        let i = 0u64
+        while i < count {
+            let (entry, out) = stats_process_line(lines[i], state)
+            fresh.push(entry)
+            state = out
+            i += 1u64
+        }
+        cache.entries = fresh
+        return stats_cache_retotal(mut cache)
+    }
+    let changed = Vec.filled<u64>(count, 0u64)
+    let state = StatsState {}
+    let i = 0u64
+    while i < count {
+        let line = lines[i]
+        let h = line_content_hash(line)
+        let entry = cache.entries[i]
+        if entry.hash == h && entry.in_state == state {
+            state = entry.out_state
+        } else {
+            let (new_entry, out) = stats_process_line(line, state)
+            cache.entries[i] = new_entry
+            state = out
+            changed[i] = 1u64
+        }
+        i += 1u64
+    }
+    let any = false
+    for c in changed {
+        if c != 0u64 { any = true }
+    }
+    if any { stats_cache_retotal(mut cache) } else { cache.totals }
+}
+
 // ---- Tests ---------------------------------------------------------------
 
 test "stats_character_definition" {
@@ -506,4 +633,39 @@ test "stats_grouping_and_names" {
     assert Statistic.name(.Tokens) == "tokens"
     assert group_with_sep(1234567u64, ",") == "1,234,567"
     assert group_with_sep(42u64, ".") == "42"
+}
+
+test "stats_cache_matches_compute_through_edits" {
+    let a = "# Hello\n\nThis is **bold** text. Second sentence!\n\n- item one\n- item two\n"
+    let cache = StatsCache.new()
+    let sa = stats_cache_update(mut cache, a)
+    let ca = compute(a)
+    assert sa.characters == ca.characters
+    assert sa.words == ca.words
+    assert sa.tokens == ca.tokens
+    assert sa.sentences == ca.sentences
+    assert sa.paragraphs == ca.paragraphs
+    let b = "# Hello\n\nThis is **BOLD** text. Second sentence!\n\n- item one\n- item two\n"
+    let sb = stats_cache_update(mut cache, b)
+    let cb = compute(b)
+    assert sb.words == cb.words
+    assert sb.sentences == cb.sentences
+    assert sb.paragraphs == cb.paragraphs
+    let c = "# Hello\n\n```\ncode line\n```\n\nNew para.\n"
+    let sc = stats_cache_update(mut cache, c)
+    let cc = compute(c)
+    assert sc.characters == cc.characters
+    assert sc.words == cc.words
+    assert sc.tokens == cc.tokens
+    assert sc.sentences == cc.sentences
+    assert sc.paragraphs == cc.paragraphs
+}
+
+test "stats_cache_blank_and_fence_paragraph_state" {
+    let text = "one\n\n```\nx\n```\n\ntwo"
+    let cache = StatsCache.new()
+    let s = stats_cache_update(mut cache, text)
+    let c = compute(text)
+    assert s.paragraphs == c.paragraphs
+    assert s.words == c.words
 }

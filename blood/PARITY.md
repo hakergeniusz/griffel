@@ -361,3 +361,127 @@ snapshot gaps from the previous notes.
 - Earlier listed gaps outside this pass (spell personal dictionary, preview
   crossfade/spinner line-accurate sync, rich-text drag-and-drop, Peek) remain
   as noted above.
+
+## Polish parity pass (third)
+
+- **Peek popovers** (`peek.blood`, `main.blood`, `shim/griffel_shim.c`):
+  - The editor context menu now always includes a **Peek** item (installed even
+    when libspelling is unavailable) and Ctrl+click with no selection opens
+    the same popover at the pointer. `detect` matches constructs in the
+    spec's priority order: math (`$…$` / `$$…$$`, escaped dollars ignored),
+    images `![alt](path)`, links `[label](url)` and `<url>` autolinks,
+    footnotes `[^id]`, then the word under the cursor.
+  - The ~400x300 popover has blank / delayed spinner / error / content pages,
+    anchors to the cursor rectangle, and detaches on close. Math renders
+    through local `latex` + `dvipng` (missing toolchain and invalid formulas
+    show the spec error strings); images resolve relative to the document
+    folder with percent-decoding and show "Image not found" when missing;
+    links load in a 0.5-zoom WebKit view; footnotes show the de-indented
+    definition text or the no-matching-footnote message.
+  - Dictionary lookup uses the DICT protocol (`dict.org:2626`, WordNet) on a
+    detached pthread so the UI stays responsive; the response parser
+    (word-class headings + numbered senses) is pure and unit-tested. Offline
+    / unreachable lookups show the "Not found (the dictionary service is
+    unreachable)." page, and a clean 552 shows "No entry for “word”.".
+  - Tests: 9 pure tests for math/image/link/autolink/footnote/word detection
+    (including multi-byte offsets, escaped dollars and image-vs-link
+    priority), footnote continuation lines, and DICT response parsing.
+- **Spell menu persistence**: Add to Dictionary goes through libspelling ->
+  `enchant_dict_add`, which writes the user's personal dictionary at
+  `$XDG_CONFIG_HOME/enchant/<language>.dic` (verified live:
+  `en_US.dic` contained the added word). Ignore Word uses
+  `enchant_dict_add_to_session`, matching the platform spell-checker
+  convention (session-only; nothing written to disk). Both actions refresh
+  adapter corrections and redraw immediately. The reference Rust build uses
+  zspell and exposes no Add/Ignore actions/personal-dictionary writer, so
+  the persistence location follows the runtime libspelling/enchant backend
+  used by this port.
+- **Preview polish** (`main.blood`, `preview.blood`, `shim/griffel_shim.c`):
+  - Added real spinner ("Rendering preview…") pages to both the inline and
+    windowed preview stacks and active-load gating (`SLOT_PREVIEW_LOADED`):
+    the first render shows the spinner until WebKit finishes loading, later
+    reloads keep the previous rendered frame visible as a frozen `GtkPicture`
+    captured with `webkit_web_view_get_snapshot`, then crossfade to the new
+    web view on load-finished.
+  - Fixed the preview map guard to test the stack holder rather than the web
+    view (the web view is intentionally hidden behind spinner/freeze/warning
+    pages while loading). Windowed "Load Restricted" / "Load Unrestricted"
+    buttons now work live: clicking Load Restricted rendered the raw HTML
+    document as escaped text and replaced the warning page with the preview.
+  - Restricted Pandoc conversion now uses
+    `markdown-raw_html-native_divs-native_spans-raw_attribute`, so raw HTML
+    blocks really render as plain text instead of leaking through Pandoc's
+    native div/span parsing (verified with a raw `<div style=...>` document).
+  - Scroll sync is line-based rather than fractional:
+    - Fallback preview HTML annotates block elements with
+      `data-sourcepos="N:1-N:1"`; the injected reporter maps the viewport to
+      a source line (interpolating inside a block) and maps an editor line
+      back to the matching block position. Preview pages also carry
+      `data-total-lines`.
+    - Editor -> preview sends the editor's top visible line and the buffer
+      line count (`gr_view_top_line`, `gr_web_scroll_to_line`); preview ->
+      editor maps the reported source line/max back to an editor line and
+      scrolls that line to the top (`gr_scroll_to_line`). Programmatic scroll
+      echoes are adopted so sync stays stable. When Pandoc output has no
+      sourcepos anchors (Pandoc 3 has no `--sourcepos`), the reporter falls
+      back to the proportional line/total mapping instead of raw pixel
+      fraction.
+- **Incremental line cache** (`highlight.blood`, `stats.blood`):
+  - Highlighting and statistics now maintain per-line caches keyed by a
+    content hash plus carried block state (front matter, fence marker/run,
+    previous-blank/setext, code mode for highlighting; fence + paragraph
+    state for stats). Normal same-line-count edits update only changed lines
+    in place; code-mode toggles/state propagation invalidate the needed
+    lines; line-count changes rebuild. Highlighting re-tags only changed
+    line ranges (`gr_buffer_clear_markup_line`/`gr_buffer_apply_tag_line`)
+    and setext headings retag the previous line; stats reuse cached per-line
+    counts and re-sum only when lines change. Parity is unit-tested against
+    the full `scan` and `compute` implementations.
+  - Debounce remains 140 ms for highlighting and 60 ms for stats (reference
+    150/50 ms).
+
+## Verification (third pass)
+
+- `blood check`: ok.
+- `blood test --release`: **86/86 pass** (67 previous + 19 new pure tests:
+  11 peek/dictionary/footnote, 3 highlight cache, 2 stats cache, 1 fallback
+  sourcepos anchors, plus additional Pandoc restricted assertions).
+- `blood build griffel.main --release`: ok (C23 shim linked with `-pthread`).
+- Live Xvfb smoke (`G_DEBUG=fatal-criticals`, private HOME/XDG dirs, no
+  Wayland env): peek via context-menu "Peek" item on `$e=mc^2$` rendered the
+  formula image; Ctrl+click on `[^1]` showed the footnote title `^1` and
+  body; Ctrl+click on an image showed the image page; Ctrl+click on a word
+  showed the delayed spinner then the graceful offline dictionary error;
+  right-click suggestions menu included Add to Dictionary / Ignore Word /
+  Check Spelling / Spelling Language / Peek; Add to Dictionary wrote `Helo`
+  to `$XDG_CONFIG_HOME/enchant/en_US.dic`; Ctrl+P preview rendered via
+  Pandoc; editing while preview was open reloaded through the freeze/spinner
+  path and showed the new text without blanking; stats updated through the
+  incremental cache (`13 words · 75 characters` -> `14 words · 76
+  characters`).
+- Windowed preview Xvfb smoke with a raw-HTML document and
+  `preview-mode=windowed`, `preview-active=true`: raising the auxiliary
+  window showed the raw-HTML security page with both buttons; clicking
+  **Load Restricted** switched to the preview showing the raw HTML as
+  literal text (not rendered HTML) with no criticals/crash. The harness
+  still needs `windowraise` because the no-WM Xvfb stack order leaves the
+  modeless auxiliary window behind the main window initially.
+
+## Remaining gaps after third pass
+
+- **True worker-thread highlighting/stats**: the incremental per-line caches
+  and debounced incremental re-tagging are implemented, but the scans still
+  run on the main loop. Moving them to a persistent OS worker thread with
+  stale-result rejection requires restructuring the pull-event UI loop
+  around long-lived linear `Channel`/`Task` handles; this was left
+  cooperative rather than risking UI regressions. (Peek dictionary lookup
+  does run on a real pthread, and Pandoc conversion remains the only other
+  heavy main-loop call.)
+- **Pandoc line anchors**: exact sourcepos-based line sync is available for
+  the built-in fallback renderer; Pandoc 3 has no `--sourcepos` flag, so
+  Pandoc-rendered pages use line/total proportional mapping.
+- Reference code remains zspell-based with no personal dictionary writer;
+  this port persists Add entries via the platform enchant backend and keeps
+  Ignore session-only.
+- Previously noted gaps owned by sibling passes remain (multi-window, bar
+  auto-hide, statistics popover, remote-file metadata limits, etc.).

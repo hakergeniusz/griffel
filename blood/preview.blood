@@ -529,9 +529,13 @@ fn list_body(trimmed: str) -> str {
     trimmed.clone()
 }
 
-fn flush_paragraph(mut out: str, para: Vec<str>) {
+fn pos_attr(with_pos: bool, line: u64) -> str {
+    if with_pos { " data-sourcepos=\"${line}:1-${line}:1\"" } else { "" }
+}
+
+fn flush_paragraph(mut out: str, para: Vec<str>, with_pos: bool, line: u64) {
     if para.len() == 0u64 { return }
-    out.push("<p>")
+    out.push("<p${pos_attr(with_pos, line)}>")
     let i = 0u64
     while i < para.len() {
         if i > 0u64 { out.push("\n") }
@@ -544,6 +548,16 @@ fn flush_paragraph(mut out: str, para: Vec<str>) {
 /// Safe Markdown-to-HTML fallback used when Pandoc is unavailable or fails.
 /// Raw HTML is always escaped; dangerous link schemes are stripped to text.
 pub fn markdown_to_html(text: str) -> str {
+    markdown_to_html_impl(text, false)
+}
+
+/// Fallback renderer variant that annotates block elements with
+/// `data-sourcepos="N:1-N:1"` for line-accurate editor/preview scroll sync.
+pub fn markdown_to_html_anchored(text: str) -> str {
+    markdown_to_html_impl(text, true)
+}
+
+fn markdown_to_html_impl(text: str, with_pos: bool) -> str {
     let lines = text.split("\n")
     let out = ""
     let i = 0u64
@@ -569,6 +583,7 @@ pub fn markdown_to_html(text: str) -> str {
         let line = lines[i]
         let trimmed = line.trim_start()
         let trimmed_end = trimmed.trim()
+        let line_no = i + 1u64
         if in_fence {
             let (fch, flen) = fence_line(trimmed_end)
             if fch == fence_ch && flen >= fence_run {
@@ -582,7 +597,7 @@ pub fn markdown_to_html(text: str) -> str {
             continue
         }
         if trimmed_end.is_empty() {
-            flush_paragraph(mut out, para)
+            flush_paragraph(mut out, para, with_pos, line_no)
             para.clear()
             if list_open != 0u64 {
                 if list_open == 1u64 { out.push("</ul>\n") } else { out.push("</ol>\n") }
@@ -597,7 +612,7 @@ pub fn markdown_to_html(text: str) -> str {
         }
         let (fch, flen) = fence_line(trimmed_end)
         if fch != 0u8 {
-            flush_paragraph(mut out, para)
+            flush_paragraph(mut out, para, with_pos, line_no)
             para.clear()
             if list_open != 0u64 {
                 if list_open == 1u64 { out.push("</ul>\n") } else { out.push("</ol>\n") }
@@ -610,13 +625,13 @@ pub fn markdown_to_html(text: str) -> str {
             in_fence = true
             fence_ch = fch
             fence_run = flen
-            out.push("<pre><code>")
+            out.push("<pre${pos_attr(with_pos, line_no)}><code>")
             i += 1u64
             continue
         }
         let hlevel = heading_marker(trimmed)
         if hlevel > 0u64 {
-            flush_paragraph(mut out, para)
+            flush_paragraph(mut out, para, with_pos, line_no)
             para.clear()
             if list_open != 0u64 {
                 if list_open == 1u64 { out.push("</ul>\n") } else { out.push("</ol>\n") }
@@ -627,32 +642,32 @@ pub fn markdown_to_html(text: str) -> str {
                 quote_open = false
             }
             let content = trimmed[hlevel + 1u64..].trim().clone()
-            out.push("<h${hlevel}>${inline_html(content)}</h${hlevel}>\n")
+            out.push("<h${hlevel}${pos_attr(with_pos, line_no)}>${inline_html(content)}</h${hlevel}>\n")
             i += 1u64
             continue
         }
         if trimmed.starts_with(">") {
-            flush_paragraph(mut out, para)
+            flush_paragraph(mut out, para, with_pos, line_no)
             para.clear()
             if list_open != 0u64 {
                 if list_open == 1u64 { out.push("</ul>\n") } else { out.push("</ol>\n") }
                 list_open = 0u64
             }
             if !quote_open {
-                out.push("<blockquote>\n")
+                out.push("<blockquote${pos_attr(with_pos, line_no)}>\n")
                 quote_open = true
             }
             let rest = trimmed.clone()
             while rest.starts_with(">") {
                 rest = rest[1u64..].trim_start().clone()
             }
-            out.push("<p>${inline_html(rest)}</p>\n")
+            out.push("<p${pos_attr(with_pos, line_no)}>${inline_html(rest)}</p>\n")
             i += 1u64
             continue
         }
         let rc = rule_char(trimmed_end)
         if rc != 0u8 {
-            flush_paragraph(mut out, para)
+            flush_paragraph(mut out, para, with_pos, line_no)
             para.clear()
             if list_open != 0u64 {
                 if list_open == 1u64 { out.push("</ul>\n") } else { out.push("</ol>\n") }
@@ -662,13 +677,13 @@ pub fn markdown_to_html(text: str) -> str {
                 out.push("</blockquote>\n")
                 quote_open = false
             }
-            out.push("<hr>\n")
+            out.push("<hr${pos_attr(with_pos, line_no)}>\n")
             i += 1u64
             continue
         }
         let lkind = list_kind(trimmed)
         if lkind != 0u64 {
-            flush_paragraph(mut out, para)
+            flush_paragraph(mut out, para, with_pos, line_no)
             para.clear()
             if quote_open {
                 out.push("</blockquote>\n")
@@ -680,7 +695,7 @@ pub fn markdown_to_html(text: str) -> str {
                 if lkind == 1u64 { out.push("<ul>\n") } else { out.push("<ol>\n") }
                 list_open = lkind
             }
-            out.push("<li>${inline_html(list_body(trimmed))}</li>\n")
+            out.push("<li${pos_attr(with_pos, line_no)}>${inline_html(list_body(trimmed))}</li>\n")
             i += 1u64
             continue
         }
@@ -688,7 +703,7 @@ pub fn markdown_to_html(text: str) -> str {
         if i + 1u64 < lines.len() {
             let next_lvl = setext_level(lines[i + 1u64].trim())
             if next_lvl > 0u64 {
-                flush_paragraph(mut out, para)
+                flush_paragraph(mut out, para, with_pos, line_no)
                 para.clear()
                 if list_open != 0u64 {
                     if list_open == 1u64 { out.push("</ul>\n") } else { out.push("</ol>\n") }
@@ -698,7 +713,7 @@ pub fn markdown_to_html(text: str) -> str {
                     out.push("</blockquote>\n")
                     quote_open = false
                 }
-                out.push("<h${next_lvl}>${inline_html(trimmed)}</h${next_lvl}>\n")
+                out.push("<h${next_lvl}${pos_attr(with_pos, line_no)}>${inline_html(trimmed)}</h${next_lvl}>\n")
                 i += 2u64
                 continue
             }
@@ -715,7 +730,7 @@ pub fn markdown_to_html(text: str) -> str {
         i += 1u64
     }
     if in_fence { out.push("</code></pre>\n") }
-    flush_paragraph(mut out, para)
+    flush_paragraph(mut out, para, with_pos, lines.len())
     if list_open != 0u64 {
         if list_open == 1u64 { out.push("</ul>\n") } else { out.push("</ol>\n") }
     }
@@ -743,7 +758,11 @@ pub fn preview_page(fragment: str, dark: bool) -> str {
 pub fn pandoc_fragment(text: str, restricted: bool) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.command("pandoc")
     std.sys.arg(mut cmd, "--from")
-    let flavor = if restricted { "markdown-raw_html" } else { "markdown" }
+    let flavor = if restricted {
+        "markdown-raw_html-native_divs-native_spans-raw_attribute"
+    } else {
+        "markdown"
+    }
     std.sys.arg(mut cmd, flavor)
     std.sys.arg(mut cmd, "--to")
     std.sys.arg(mut cmd, "html5")
@@ -784,10 +803,12 @@ pub fn pandoc_fragment(text: str, restricted: bool) -> Option<str> needs { std.s
 /// when available and falls back to the safe built-in renderer otherwise.
 pub fn render_preview_for_scheme(text: str, restricted: bool, scheme: str,
                                  system_dark: bool) -> str needs { std.sys.Process } {
-    match pandoc_fragment(text, restricted) {
+    let total_lines = text.split("\n").len()
+    let page = match pandoc_fragment(text, restricted) {
         .Some(fragment) => preview_page_scheme(fragment, scheme, system_dark),
-        .None => preview_page_scheme(markdown_to_html(text), scheme, system_dark),
+        .None => preview_page_scheme(markdown_to_html_anchored(text), scheme, system_dark),
     }
+    page.replace("<body>", "<body data-total-lines=\"${total_lines}\">")
 }
 
 // ---- Tests ---------------------------------------------------------------
@@ -889,6 +910,14 @@ test "preview_layout_modes" {
     assert preview_window_title("/home/u/doc.md") == "doc.md — Preview"
 }
 
+test "preview_fallback_sourcepos_anchors" {
+    let html = markdown_to_html_anchored("# Title\n\nHello\n\n- item")
+    assert html.contains("data-sourcepos=\"1:1-1:1\"")
+    assert html.contains("<p data-sourcepos=")
+    assert html.contains("<li data-sourcepos=")
+    assert !markdown_to_html("# Title").contains("data-sourcepos")
+}
+
 test "preview_page_and_pandoc" {
     let page = preview_page("<h1>x</h1>", false)
     assert page.contains("<!doctype html>")
@@ -902,6 +931,13 @@ test "preview_page_and_pandoc" {
             .Some(fragment) => {
                 assert fragment.contains("<h1")
                 assert fragment.contains("<strong>")
+            }
+            .None => {}
+        }
+        match pandoc_fragment("<div style=\"color:red\">x</div>", true) {
+            .Some(fragment) => {
+                assert !fragment.contains("<div")
+                assert fragment.contains("&lt;div")
             }
             .None => {}
         }

@@ -49,6 +49,8 @@ pub extern service Shim {
     fn label_set_wrap(lbl: u64, wrap: i32) = "gr_label_set_wrap"
     fn label_set_justify(lbl: u64, justify: i32) = "gr_label_set_justify"
     fn label_set_width_chars(lbl: u64, chars: i32) = "gr_label_set_width_chars"
+    fn label_set_wrap_mode(lbl: u64, mode: i32) = "gr_label_set_wrap_mode"
+    fn label_set_selectable(lbl: u64, sel: i32) = "gr_label_set_selectable"
     fn image_new(icon: [u8], pixel_size: i32) -> u64 = "gr_image_new"
     fn button_new(label: [u8]) -> u64 = "gr_button_new"
     fn icon_button_new(icon: [u8]) -> u64 = "gr_icon_button_new"
@@ -72,6 +74,9 @@ pub extern service Shim {
     fn overlay_set_child(ov: u64, child: u64) = "gr_overlay_set_child"
     fn overlay_add_overlay(ov: u64, child: u64) = "gr_overlay_add_overlay"
     fn overlay_set_measure_overlay(ov: u64, child: u64, measure: i32) = "gr_overlay_set_measure_overlay"
+    fn popover_new_anchored(parent: u64, x: i32, y: i32, w: i32, h: i32) -> u64 = "gr_popover_new_anchored"
+    fn popover_popup(pop: u64) = "gr_popover_popup"
+    fn popover_connect_closed(pop: u64, slot: u32) = "gr_popover_connect_closed"
     fn stack_new() -> u64 = "gr_stack_new"
     fn stack_add_named(stack: u64, child: u64, name: [u8]) = "gr_stack_add_named"
     fn stack_set_visible_child_name(stack: u64, name: [u8]) = "gr_stack_set_visible_child_name"
@@ -139,11 +144,15 @@ pub extern service Shim {
     fn buffer_dim_outside(buf: u64, start: i32, end: i32, active: i32) = "gr_buffer_dim_outside"
     fn buffer_apply_tag(buf: u64, tag: [u8], start: i32, end: i32) = "gr_buffer_apply_tag_range"
     fn buffer_clear_markup(buf: u64) = "gr_buffer_clear_markup"
+    fn buffer_clear_markup_line(buf: u64, line: i32) = "gr_buffer_clear_markup_line"
+    fn buffer_apply_tag_line(buf: u64, tag: [u8], line: i32, start_col: i32, end_col: i32) = "gr_buffer_apply_tag_line"
+    fn buffer_apply_tag_whole_line(buf: u64, tag: [u8], line: i32) = "gr_buffer_apply_tag_whole_line"
     fn buffer_clear_search(buf: u64) = "gr_buffer_clear_search"
     fn buffer_begin_user_action(buf: u64) = "gr_buffer_begin_user_action"
     fn buffer_end_user_action(buf: u64) = "gr_buffer_end_user_action"
     fn source_view_set_hemingway(v: u64, enabled: i32) = "gr_source_view_set_hemingway"
     fn view_scroll_to_cursor(v: u64, buf: u64) = "gr_view_scroll_to_cursor"
+    fn view_cursor_rect(view: u64, buf: u64, mut x: i32, mut y: i32, mut w: i32, mut h: i32) -> i32 = "gr_view_cursor_rect"
     fn widget_shake(w: u64) = "gr_widget_shake"
     fn monotonic_ms() -> u64 = "gr_monotonic_ms"
 
@@ -152,6 +161,9 @@ pub extern service Shim {
     fn web_view_load_html(v: u64, html: [u8]) = "gr_web_view_load_html"
     fn web_view_load_html_base(v: u64, html: [u8], base: [u8]) = "gr_web_view_load_html_base"
     fn web_view_reload(v: u64) = "gr_web_view_reload"
+    fn web_view_load_uri(v: u64, uri: [u8]) = "gr_web_view_load_uri"
+    fn web_view_set_zoom(v: u64, zoom: f64) = "gr_web_view_set_zoom"
+    fn picture_new_from_file(path: [u8]) -> u64 = "gr_picture_new_from_file"
 
     fn settings_new(schema: [u8]) -> u64 = "gr_settings_new"
     fn settings_unref(s: u64) = "gr_settings_unref"
@@ -183,8 +195,16 @@ pub extern service Shim {
     fn scrolled_get_vfraction(sw: u64) -> f64 = "gr_scrolled_get_vfraction"
     fn scrolled_set_vfraction(sw: u64, fraction: f64) = "gr_scrolled_set_vfraction"
     fn preview_scroll_setup(web: u64, slot: u32) = "gr_preview_scroll_setup"
+    fn web_connect_load_finished(web: u64, slot: u32) = "gr_web_connect_load_finished"
+    fn web_bind_freeze(web: u64, pic: u64) = "gr_web_bind_freeze"
     fn web_scroll_to_fraction(web: u64, fraction: f64) = "gr_web_scroll_to_fraction"
     fn web_store_scroll_fraction(web: u64, fraction: f64) = "gr_web_store_scroll_fraction"
+    fn web_scroll_to_line(web: u64, line: i32, total: i32) = "gr_web_scroll_to_line"
+    fn web_store_scroll_line(web: u64, line: i32, total: i32) = "gr_web_store_scroll_line"
+    fn view_top_line(view: u64, buf: u64) -> i32 = "gr_view_top_line"
+    fn scroll_to_line(view: u64, buf: u64, line: i32) = "gr_scroll_to_line"
+    fn preview_spinner_new() -> u64 = "gr_preview_spinner_new"
+    fn preview_freeze_new() -> u64 = "gr_preview_freeze_new"
     fn web_install_context_menu_filter(web: u64) = "gr_web_install_context_menu_filter"
     fn stack_set_transition(stack: u64, transition: i32, duration_ms: u32) = "gr_stack_set_transition"
     fn revealer_set_transition(rev: u64, transition: i32, duration_ms: u32) = "gr_revealer_set_transition"
@@ -201,6 +221,8 @@ pub extern service Shim {
     fn snapshot_id(mut out: [u8]) -> u64 = "gr_snapshot_id"
     fn file_watch(ctx: u64, path: [u8]) = "gr_file_watch"
     fn file_unwatch(ctx: u64) = "gr_file_unwatch"
+    fn dict_lookup_async(slot: u32, word: [u8]) = "gr_dict_lookup_async"
+    fn peek_math_picture(formula: [u8], display: i32, mut out: u64) -> i32 = "gr_peek_math_picture"
 }
 
 pub fn app_new_s(id: str) -> u64 needs { Shim } {
@@ -402,4 +424,47 @@ pub fn file_watch_s(ctx: u64, path: str) needs { Shim } {
 
 pub fn file_unwatch_s(ctx: u64) needs { Shim } {
     Shim.file_unwatch(ctx)
+}
+
+pub fn web_view_load_uri_s(web: u64, uri: str) needs { Shim } {
+    let b = std.bytes.of_str(uri)
+    Shim.web_view_load_uri(web, b.view_of())
+}
+
+pub fn picture_new_from_file_s(path: str) -> u64 needs { Shim } {
+    let b = std.bytes.of_str(path)
+    Shim.picture_new_from_file(b.view_of())
+}
+
+pub fn popover_new_anchored_s(parent: u64, x: i32, y: i32, w: i32, h: i32) -> u64 needs { Shim } {
+    Shim.popover_new_anchored(parent, x, y, w, h)
+}
+
+pub fn label_set_text_wrapping(lbl: u64, text: str) needs { Shim } {
+    label_set_text_s(lbl, text)
+    Shim.label_set_wrap(lbl, 1i32)
+    Shim.label_set_wrap_mode(lbl, 2i32)
+    Shim.label_set_selectable(lbl, 1i32)
+}
+
+pub fn dict_lookup_async_s(slot: u32, word: str) needs { Shim } {
+    let b = std.bytes.of_str(word)
+    Shim.dict_lookup_async(slot, b.view_of())
+}
+
+pub fn peek_math_picture_s(formula: str, display: bool) -> (i32, u64) needs { Shim } {
+    let b = std.bytes.of_str(formula)
+    let w = 0u64
+    let rc = Shim.peek_math_picture(b.view_of(), if display { 1i32 } else { 0i32 }, mut w)
+    (rc, w)
+}
+
+pub fn buffer_apply_tag_line_s(buf: u64, tag: str, line: i32, start_col: i32, end_col: i32) needs { Shim } {
+    let b = std.bytes.of_str(tag)
+    Shim.buffer_apply_tag_line(buf, b.view_of(), line, start_col, end_col)
+}
+
+pub fn buffer_apply_tag_whole_line_s(buf: u64, tag: str, line: i32) needs { Shim } {
+    let b = std.bytes.of_str(tag)
+    Shim.buffer_apply_tag_whole_line(buf, b.view_of(), line)
 }
