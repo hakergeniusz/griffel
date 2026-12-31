@@ -537,7 +537,6 @@ snapshot gaps from the previous notes.
 - Previously noted gaps owned by sibling passes remain (multi-window, bar
   auto-hide, statistics popover, remote-file metadata limits, etc.).
 
-<<<<<<< HEAD
 ## Toolbar/DnD/UI audit pass (fourth)
 
 - **Bottom toolbar toggle + persistence** (`02-ui-layout.md` §5,
@@ -636,7 +635,6 @@ snapshot gaps from the previous notes.
   its per-window single-document model (multi-window parity).
 - True worker-thread highlighting/stats remains owned by the sibling
   worker-parity pass and was intentionally left untouched.
-=======
 ## Feature/behavior audit pass (`feat/griffel-feature-audit-parity`)
 
 Fresh audit of menus, document actions, export options, preferences,
@@ -737,4 +735,108 @@ internals and the bottom-toolbar collapse/DnD owned by the sibling pass.
 - Narrow-header compact variant, bottom-toolbar expand/collapse and rich-text
   DnD remain owned by sibling pass; preview conversion still runs on the main
   loop rather than a cancellable background conversion.
->>>>>>> 14d61ed (feat(blood): close feature audit gaps in export, modes, search and files)
+## Visual/accessibility parity pass (`feat/griffel-visual-a11y-parity`)
+
+Audited the current Blood build against the installed reference binary
+(`/var/lib/flatpak/app/io.github.hakergeniusz.Griffel/.../files/bin/griffel`)
+and `docs/02-ui-layout.md`, `03/05-statistics.md`, `03/09-appearance.md`,
+`03/16-preview-presentation.md`, `03/17-accessibility.md`, and
+`04-keyboard-shortcuts.md`, using isolated private Xvfb displays with
+`GDK_BACKEND=x11`, `WAYLAND_DISPLAY`/`WAYLAND_SOCKET` unset, private
+`HOME`/`XDG_*` dirs, and `GSK_RENDERER=cairo`.
+
+### Closed mismatches
+
+- **Default window geometry/layout** (`prefs.blood`, `preview.blood`):
+  restored the reference defaults `window-height=600` (was 720) and
+  `preview-mode=full-width` (was half-width); `parse_preview_mode` fallback
+  now matches full-width. The main window now opens at the reference
+  1000×600 footprint.
+- **Headerbar** (`main.blood`, `shim.blood`, `griffel_shim.c`): replaced the
+  wide text-button row with the reference compact GNOME header — icon New /
+  Open / layout / Find / Preview / Recoveries buttons, a Save split button
+  with the export popover, icon-only main menu — and a centered title with
+  the document path subtitle (`doc.md`, no ` — Griffel` suffix) plus path
+  tooltip. Every icon-only control has an explicit tooltip and accessible
+  label (`GTK_ACCESSIBLE_PROPERTY_LABEL`). The noisy “Opened” toast on file
+  load was removed to match the reference.
+- **Search bar** (`main.blood`, `griffel_shim.c`): uses `GtkSearchEntry`
+  (search icon, clear button, searchbox role) for Find and Recents search;
+  icon buttons for previous/next/replace-toggle/close with tooltips and
+  labels; palette-driven rounded `.gr-search-card` styling.
+- **Statistics popover** (`main.blood`, `shim.blood`): arrow removed,
+  end-aligned upward popover with flat menu-item rows and a `✓` selected
+  marker (accessible name marks the selected row); the button exposes its
+  current label and a Statistics tooltip/description.
+- **WCAG-AA palettes and preview stylesheet** (`appearance.blood`,
+  `preview.blood`): body, muted/dim, accent, code tokens, comments, search
+  match, selection and mark pairs now all pass ≥ 4.5:1 in light, sepia and
+  dark (verified with a contrast script; tuned light comment/number and
+  sepia muted/string/number tokens). Preview CSS now mirrors the reference
+  `styles/base.css`: 42em reading measure, heading hierarchy, block quotes,
+  monospace tinted code blocks with horizontal scroll (no forced wrap),
+  bordered tables with distinct header row, figures/captions, task-list
+  checkboxes, horizontal rules, footnotes, mark/del, and the dark
+  syntax-highlight span variant. HTML export (`preview_page`) uses the same
+  stylesheet; sepia chrome includes `actionbar`.
+- **Preview first-render/reload** (`main.blood`): fixed the stuck
+  “Rendering preview…” spinner — WebKitGTK defers loading when the web view
+  is hidden behind the spinner stack page; the web page is now exposed right
+  after `load_html` (as the reference does), and reloads keep the frozen
+  frame path working (verified live: first render then typing updates the
+  preview).
+- **Preferences & dialogs** (`main.blood`, `shim/griffel_shim.c`):
+  Preferences rows now use reference-style title + description rows with
+  switches (`GtkSwitch`) instead of full-width toggle buttons; option
+  groups are flat checkmark cards updated in place so selecting a scheme
+  keeps focus and no longer reverts on Enter; dialogs set a default widget
+  (Save for unsaved changes, Close elsewhere) with initial focus on the
+  default button and focus return to the editor after closing; recovery rows
+  are card-styled with accessible Open/Discard labels; About's
+  `transient_for` self-parent bug was fixed (it now parents the About window
+  to the main window).
+- **Toolbar/table/recents accessibility** (`main.blood`): every formatting
+  button and table-size cell carries a tooltip/accessible name; recents
+  search/remove controls carry accessible names; the generic toolbar
+  collapse/DnD behavior was left to the sibling toolbar pass.
+
+### Verification
+
+- `blood check`: ok.
+- `blood test --release`: **89/89 pass** (new assertions cover the tuned
+  palette tokens, preview CSS table/footnote/dark-syntax rules, and the
+  600 px/full-width defaults).
+- `blood build griffel.main --release`: ok (C23 shim builds clean with
+  `-Wall -Wextra`).
+- Isolated Xvfb (`G_DEBUG=fatal-criticals`, private HOME/XDG, X11 only)
+  smoke: tooltip on New ("New Window"), Recovery dialog opens and closes via
+  default Return, Preferences opens and closes via default Return, main menu
+  renders, search card/search entry focus/Escape works, unsaved-changes
+  dialog Escape cancels (app alive), Enter saves and closes (file updated on
+  disk), Preferences switch click persists `bigger-text=true`, and selecting
+  Dark in Preferences persists `color-scheme=dark` (also after Return/Ctrl+Q
+  — regression found and fixed during this pass). Preview first render and
+  edit-reload verified live, plus light/sepia/dark captures compared against
+  the reference binary.
+- Captures and comparison montages: `/tmp/ai-agent/griffel-visual-a11y-parity/`
+  (`ba/`, `sm/`, `rl/`, `sc-*`, `cmp_*`). Reference `AdwPreferencesDialog`
+  loops an upstream libadwaita critical under the host runtime and could not
+  be captured cleanly, so Preferences was compared against `dialogs.rs` and
+  the spec; the reference `GRIFFEL_SCHEME` debug hook did not change schemes
+  in direct runs, so scheme captures used the `GSETTINGS_BACKEND=keyfile`
+  preference instead.
+
+### Remaining gaps (bounded, not claimed)
+
+- Tab bar/tabs from the reference UI (`adw::TabView`) remain absent; Blood
+  follows the multi-window model in the spec instead.
+- Toolbar collapse/compact layout and rich drag-and-drop remain owned by
+  `feat/griffel-toolbar-dnd-parity`; this pass only added tooltips/accessible
+  labels to the existing toolbar buttons.
+- Statistics button casing follows the spec examples ("Words", "Read Time");
+  the reference binary's current `stats.rs` uses lowercase pluralization
+  ("words", "reading time") — left consistent with the written spec.
+- The About dialog still lacks the reference's diagnostic “problem details”
+  expander / release notes; the shortcuts window section list is unchanged.
+- Windowed preview layout lives in a separate auxiliary window and still
+  needs `windowraise` in no-WM Xvfb; not pixel-verified in this pass.

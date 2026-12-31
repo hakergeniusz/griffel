@@ -753,18 +753,13 @@ fn markdown_to_html_impl(text: str, with_pos: bool) -> str {
 }
 
 pub fn preview_css(dark: bool) -> str {
-    let fg = if dark { "#e8e6e3" } else { "#222222" }
-    let bg = if dark { "#1e1e1e" } else { "#ffffff" }
-    let code_bg = if dark { "#2a2a2a" } else { "#f4f4f4" }
-    let quote = if dark { "#a8a8a8" } else { "#666666" }
-    let link = if dark { "#8ab4f8" } else { "#1a5fb4" }
-    let border = if dark { "#3a3a3a" } else { "#dddddd" }
-    "html,body{margin:0;padding:0}body{font-family:system-ui,-apple-system,sans-serif;line-height:1.6;max-width:44rem;margin:2rem auto;padding:0 1.5rem 4rem;color:${fg};background:${bg}}h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.4em 0 .5em}h1{font-size:2em}h2{font-size:1.5em}h3{font-size:1.25em}p{margin:.75em 0}pre{white-space:pre-wrap;word-break:break-word;background:${code_bg};padding:1rem;border-radius:6px;overflow:auto;font-family:monospace}code{font-family:monospace;background:${code_bg};padding:.1em .25em;border-radius:3px}pre code{padding:0;background:transparent}blockquote{margin:1em 0;padding:.25em 1em;border-left:3px solid ${border};color:${quote}}a{color:${link}}img{max-width:100%;height:auto}.math{font-family:monospace}hr{border:0;border-top:1px solid ${border};margin:1.5em 0}ul,ol{padding-left:1.6em}li{margin:.25em 0}"
+    let scheme = if dark { "dark" } else { "light" }
+    preview_css_palette(palette_for(scheme, false))
 }
 
 pub fn preview_page(fragment: str, dark: bool) -> str {
-    let meta_color = if dark { "dark" } else { "light" }
-    "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"color-scheme\" content=\"${meta_color}\">\n<style>\n${preview_css(dark)}\n</style>\n</head>\n<body>\n${fragment}\n</body>\n</html>\n"
+    let scheme = if dark { "dark" } else { "light" }
+    preview_page_scheme(fragment, scheme, false)
 }
 
 /// Pandoc `--from` flavor for an input-format preference id and the

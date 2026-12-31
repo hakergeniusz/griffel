@@ -430,6 +430,8 @@ test "prefs_defaults_and_clamp" {
     assert d.height == 600u64
     assert d.chars_per_line == 66u64
     assert d.scheme == "system"
+    assert d.height == 600u64
+    assert d.preview_mode == "full-width"
     assert d.spellcheck
     assert d.sync_scroll
     assert d.autohide_headerbar
