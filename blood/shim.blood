@@ -5,9 +5,11 @@ namespace griffel
 pub extern service Shim {
     fn app_new(app_id: [u8]) -> u64 = "gr_app_new"
     fn app_activate(app: u64) = "gr_app_activate"
+    fn app_open(app: u64, paths: [u8]) = "gr_app_open"
     fn app_is_remote(app: u64) -> i32 = "gr_app_is_remote"
     fn app_release(app: u64) = "gr_app_release"
     fn window_new(app: u64) -> u64 = "gr_window_new"
+    fn window_set_ctx(win: u64, ctx: u64) = "gr_window_set_ctx"
     fn window_set_child(win: u64, child: u64) = "gr_window_set_child"
     fn window_set_title(win: u64, title: [u8]) = "gr_window_set_title"
     fn window_set_default_size(win: u64, w: i32, h: i32) = "gr_window_set_default_size"
@@ -65,6 +67,11 @@ pub extern service Shim {
     fn menu_button_set_popover(mb: u64, pop: u64) = "gr_menu_button_set_popover"
     fn menu_button_set_label(mb: u64, label: [u8]) = "gr_menu_button_set_label"
     fn popover_popdown(pop: u64) = "gr_popover_popdown"
+    fn menu_button_popup(mb: u64) = "gr_menu_button_popup"
+    fn overlay_new() -> u64 = "gr_overlay_new"
+    fn overlay_set_child(ov: u64, child: u64) = "gr_overlay_set_child"
+    fn overlay_add_overlay(ov: u64, child: u64) = "gr_overlay_add_overlay"
+    fn overlay_set_measure_overlay(ov: u64, child: u64, measure: i32) = "gr_overlay_set_measure_overlay"
     fn stack_new() -> u64 = "gr_stack_new"
     fn stack_add_named(stack: u64, child: u64, name: [u8]) = "gr_stack_add_named"
     fn stack_set_visible_child_name(stack: u64, name: [u8]) = "gr_stack_set_visible_child_name"
@@ -103,6 +110,7 @@ pub extern service Shim {
     fn toast(ov: u64, text: [u8], timeout_ms: u32) = "gr_toast"
 
     fn source_buffer_new() -> u64 = "gr_source_buffer_new"
+    fn buffer_set_ctx(buf: u64, ctx: u64) = "gr_buffer_set_ctx"
     fn source_view_new(buf: u64) -> u64 = "gr_source_view_new"
     fn source_view_set_margins(v: u64, left: i32, right: i32, top: i32, bottom: i32) = "gr_source_view_set_margins"
     fn source_view_set_options(v: u64, line_numbers: i32, right_margin: i32,
@@ -191,13 +199,17 @@ pub extern service Shim {
     fn file_spell_language(path: [u8], mut out: [u8]) -> u64 = "gr_file_spell_language"
     fn file_set_spell_language(path: [u8], lang: [u8]) -> i32 = "gr_file_set_spell_language"
     fn snapshot_id(mut out: [u8]) -> u64 = "gr_snapshot_id"
-    fn file_watch(path: [u8]) = "gr_file_watch"
-    fn file_unwatch() = "gr_file_unwatch"
+    fn file_watch(ctx: u64, path: [u8]) = "gr_file_watch"
+    fn file_unwatch(ctx: u64) = "gr_file_unwatch"
 }
 
 pub fn app_new_s(id: str) -> u64 needs { Shim } {
     let b = std.bytes.of_str(id)
     Shim.app_new(b.view_of())
+}
+pub fn app_open_s(app: u64, paths: str) needs { Shim } {
+    let b = std.bytes.of_str(paths)
+    Shim.app_open(app, b.view_of())
 }
 pub fn window_set_title_s(win: u64, title: str) needs { Shim } {
     let b = std.bytes.of_str(title)
@@ -382,12 +394,12 @@ pub fn snapshot_id_s() -> str needs { Shim } {
     std.text.from_utf8_slice(out[0u64..len]) ?? "snap"
 }
 
-pub fn file_watch_s(path: str) needs { Shim } {
+pub fn file_watch_s(ctx: u64, path: str) needs { Shim } {
     if path.is_empty() { return }
     let p = std.bytes.of_str(path)
-    Shim.file_watch(p.view_of())
+    Shim.file_watch(ctx, p.view_of())
 }
 
-pub fn file_unwatch_s() needs { Shim } {
-    Shim.file_unwatch()
+pub fn file_unwatch_s(ctx: u64) needs { Shim } {
+    Shim.file_unwatch(ctx)
 }

@@ -24,6 +24,8 @@ pub struct Prefs {
     pub preview_active: bool = false
     pub bigger_text: bool = false
     pub chars_per_line: u64 = 66u64
+    pub autohide_headerbar: bool = true
+    pub default_statistic: str = "words"
 }
 
 pub fn default_prefs() -> Prefs {
@@ -41,7 +43,51 @@ pub fn default_prefs() -> Prefs {
         preview_active: false,
         bigger_text: false,
         chars_per_line: 66u64,
+        autohide_headerbar: true,
+        default_statistic: "words",
     }
+}
+
+pub const STATISTIC_COUNT: u64 = 6u64
+
+pub fn statistic_id_at(index: u64) -> str {
+    if index == 1u64 { "words" }
+    else if index == 2u64 { "tokens" }
+    else if index == 3u64 { "sentences" }
+    else if index == 4u64 { "paragraphs" }
+    else if index == 5u64 { "read_time" }
+    else { "characters" }
+}
+
+pub fn statistic_index(id: str) -> u64 {
+    let i = 0u64
+    while i < STATISTIC_COUNT {
+        if statistic_id_at(i) == id { return i }
+        i += 1u64
+    }
+    1u64
+}
+
+pub fn statistic_label_at(index: u64) -> str {
+    let id = statistic_id_at(index)
+    if id == "words" { "Words" }
+    else if id == "tokens" { "Tokens" }
+    else if id == "sentences" { "Sentences" }
+    else if id == "paragraphs" { "Paragraphs" }
+    else if id == "read_time" { "Read Time" }
+    else { "Characters" }
+}
+
+pub fn is_statistic_id(id: str) -> bool {
+    id == "characters" || id == "words" || id == "tokens"
+        || id == "sentences" || id == "paragraphs" || id == "read_time"
+}
+
+/// Pure auto-hide predicate (`03-behavior/13-autohide.md` §1): the
+/// preference is on, the window is wide, no search bar/banner is visible and
+/// the bars are not already hidden.
+pub fn autohide_should_hide(pref_on: bool, wide: bool, blocked: bool, already_hidden: bool) -> bool {
+    pref_on && wide && !blocked && !already_hidden
 }
 
 /// Clamp restored geometry to something the window manager can show.
@@ -130,6 +176,11 @@ fn apply_pref_key(mut p: Prefs, key: str, value: str) {
     } else if key == "characters-per-line" {
         let n = parse_u64_value(value, p.chars_per_line)
         p.chars_per_line = if n < 40u64 { 40u64 } else if n > 120u64 { 120u64 } else { n }
+    } else if key == "autohide-headerbar" {
+        p.autohide_headerbar = parse_bool_value(value, p.autohide_headerbar)
+    } else if key == "default-statistic" {
+        let s = value.trim()
+        if is_statistic_id(s) { p.default_statistic = s.clone() }
     }
 }
 
@@ -168,6 +219,8 @@ pub fn serialize_prefs(p: Prefs) -> str {
     out.push("preview-active=${p.preview_active}\n")
     out.push("bigger-text=${p.bigger_text}\n")
     out.push("characters-per-line=${p.chars_per_line}\n")
+    out.push("autohide-headerbar=${p.autohide_headerbar}\n")
+    out.push("default-statistic=${p.default_statistic}\n")
     out
 }
 
@@ -309,6 +362,21 @@ test "prefs_defaults_and_clamp" {
     assert d.scheme == "system"
     assert d.spellcheck
     assert d.sync_scroll
+    assert d.autohide_headerbar
+    assert d.default_statistic == "words"
+    let text = "autohide-headerbar=off\ndefault-statistic=tokens\ndefault-statistic=bogus\n"
+    let parsed = parse_prefs(text)
+    assert !parsed.autohide_headerbar
+    assert parsed.default_statistic == "tokens"
+    assert statistic_index("paragraphs") == 4u64
+    assert statistic_index("bogus") == 1u64
+    assert statistic_id_at(5u64) == "read_time"
+    assert statistic_label_at(5u64) == "Read Time"
+    assert autohide_should_hide(true, true, false, false)
+    assert !autohide_should_hide(false, true, false, false)
+    assert !autohide_should_hide(true, false, false, false)
+    assert !autohide_should_hide(true, true, true, false)
+    assert !autohide_should_hide(true, true, false, true)
     let (w, h) = clamp_dimensions(100u64, 50u64)
     assert w == 360u64
     assert h == 240u64
@@ -331,6 +399,8 @@ test "prefs_parse_roundtrip" {
     p.preview_active = true
     p.bigger_text = true
     p.chars_per_line = 72u64
+    p.autohide_headerbar = false
+    p.default_statistic = "read_time"
     let text = serialize_prefs(p)
     let back = parse_prefs(text)
     assert back == p
