@@ -158,3 +158,104 @@ and column math), `recents.blood` (markdown filtering, de-dup, search), and
 - **Drag and drop** handles the first/joined file list and URL text; rich text
   drops keep the text view default, and drops were not exercised with a real
   drag in Xvfb.
+
+## Editor/document parity pass (second)
+
+- **Spell context menu** (`shim/griffel_shim.c`, `main.blood`): right-click
+  builds a reference-style extra menu on a `grctx` `GSimpleActionGroup` - up to
+  six spelling suggestions (one user-action replacement), Add to Dictionary,
+  Ignore Word, a Check Spelling toggle, and a Spelling Language submenu
+  (System Default + every provider language, active code check-marked). The
+  misspelled range comes from the libspelling tag, with a GTK word-boundary +
+  direct `spelling_checker_check_word(word, -1)` fallback because the
+  runtime-loaded adapter's own corrections `GMenuModel` stays empty under
+  synthetic XTest input. Menu-driven language/enabled changes flow back to
+  Blood through `notify::language` / `notify::enabled` events; a re-entrancy
+  guard suppresses echoes for Blood-driven changes.
+- **Per-file language metadata**: `gr_file_spell_language` /
+  `gr_file_set_spell_language` use the reference GVFS key
+  `metadata::griffel-spell-language` and additionally the
+  `xattr::griffel-spell-language` (`user.` xattr via GIO) so the choice persists
+  on systems without `gvfsd-metadata` (tmpfs/CI). The stored language is
+  applied on open and recovery, and persisted on menu change and first Save.
+- **File-change monitor**: `gr_file_watch` / `gr_file_unwatch` wrap
+  `GFileMonitor` (`G_FILE_MONITOR_WATCH_MOVES`) with a 250 ms coalesce timer;
+  `ATTRIBUTE_CHANGED` events (our own xattr writes) are ignored. Saves cancel
+  the monitor around the atomic write and re-arm it afterwards. External
+  changes reveal a warning bar with Reload / Dismiss; snapshot autosave is
+  paused while the bar is up (matching the reference).
+- **Multiple snapshots + review list**: snapshots use unique sortable ids
+  `snap-YYYYMMDD-HHMMSS-xxxxxxxx`; several crashed sessions accumulate on disk.
+  Pure list / load-by-id / discard helpers live in `recovery.blood` (with
+  tests), and the new **Recovery & Snapshots** dialog (headerbar **Recoveries**
+  button or `Ctrl+,`) lists every snapshot with title/preview and per-row
+  **Open** / **Discard**, plus a **List at startup** switch persisted in
+  `$XDG_CONFIG_HOME/griffel-blood/settings.conf`. Startup restores the newest
+  snapshot unless that preference is on; the legacy fixed `session.md` is
+  listed transparently as one entry.
+- **Debounced highlighting/stats**: full-document markup scan is coalesced
+  140 ms after the last edit and the word/character stats 60 ms (the reference
+  uses 150/50 ms debounce) instead of rescanning per keystroke. This is
+  main-loop cooperative async, not a worker thread.
+- **Keys**: `F8` toggles Code Mode and `Ctrl+,` opens the Recovery/Preferences
+  list; `Escape` also closes the recovery dialog.
+
+## Verification
+
+- `blood check`: ok
+- `blood lint`: only `advice`-level `needless_clone` / `unused_needs` notes in
+  the same style as the pre-existing code; no errors.
+- `blood test --release`: 56/56 pass (pure tests for editing, formatting,
+  search, stats, highlighting, recovery incl. multi-snapshot list/discard,
+  preferences parsing, export, files, preview, modes).
+- `blood build griffel.main --release`: ok
+- Xvfb + private D-Bus smoke (`G_DEBUG=fatal-criticals`), captured with
+  screenshots and on-disk evidence: startup + CLI open, spell underlines,
+  right-click suggestion menu (six items), clicking a suggestion replaces the
+  word and `Ctrl+S` writes it to disk, the language submenu pick writes
+  `user.griffel-spell-language="en_US-large"` to the file xattr, an external
+  append raises the file-changed bar (Reload/Dismiss), the Recovery dialog
+  renders both seeded snapshots with Open/Discard and the preference switch,
+  and the stats label updates through the debounce (47 -> 48 chars).
+- Follow-up host-session Xvfb run (temporary unique app id, reverted before
+  commit) click-verified the remaining dialogs: **Discard** on the Beta row
+  removed its snapshot files (directory listing before/after), **Open** on the
+  Alpha row loaded `Old recovered alpha line` into the editor with the recovery
+  banner and recomputed stats, the **Code** header button rendered the 1-6
+  gutter line numbers, and `Ctrl+,` reopened the Recovery list. The file
+  monitor's external-change bar was reproduced from a real append; the bar's
+  own Reload/Dismiss synthetic clicks were unreliable under XTest/Revealer
+  geometry in this environment, so those two buttons are reported as
+  render + handler-inspection verified (Reload calls the smoke-proven
+  `open_path`). The `F8` key shares the Code action handler but its synthetic
+  key delivery was not separately captured.
+- Earlier pass: formatting shortcuts, list continuation, heading, preview
+  toggle, autosave snapshot, unsaved-changes dialog + Escape, F7 and F11 ran
+  without app warnings/crashes. Preview visual render was verified with
+  `G_DEBUG=fatal-criticals`; WebKitGTK itself does not paint in this Xvfb
+  environment with `fatal-warnings` (upstream web-process warning).
+- Repeated isolated `dbus-run-session` smoke runs later hit
+  `xdg-desktop-portal` / `org.freedesktop.secrets` 120 s activation timeouts
+  under host memory pressure, which delayed window mapping; the successful
+  follow-up run used the host session bus with a unique app id and Xvfb
+  `:94-:98`.
+
+## Remaining gaps (bounded, not claimed)
+
+- Windows/documents: `Ctrl+N` resets the single window rather than opening a
+  second window/tab; no multi-window state, window geometry/fullscreen
+  persistence, recents popover, built-in tutorial, full Preferences dialog
+  (only the recovery review list + its switch), keyboard-shortcuts window, or
+  About dialog.
+- Editing: drag-and-drop of files/images/URLs, adaptive font sizing / centered
+  66-character column margins, and true worker-thread highlighting/stats with
+  the incremental line cache are not ported (current scans are debounced on the
+  main loop).
+- Spell: the context menu has no Peek item; Add/Ignore live in the runtime
+  provider and are not persisted to a personal dictionary file by the app.
+- Preview/export: bidirectional scroll sync, preview context-menu trimming,
+  animated transitions, and windowed raw-HTML warning buttons (windowed asks
+  fall back to restricted rendering) remain.
+- Appearance: color-scheme selector (light/sepia/dark/system) and sepia theme
+  are not wired; editor tags keep fixed light colors.
+- Peek popover (`Ctrl+click` markdown construct preview) is not ported.

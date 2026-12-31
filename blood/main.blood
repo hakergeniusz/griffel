@@ -30,6 +30,8 @@ const SLOT_RECENTS_SHOW: u32 = 61u32
 const SLOT_RECENTS_SEARCH: u32 = 62u32
 const SLOT_PREVIEW_SCROLL: u32 = 63u32
 const SLOT_DND: u32 = 64u32
+const SLOT_SPELL_LANG: u32 = 52u32
+const SLOT_RECOVERY_DIALOG_CLOSE: u32 = 53u32
 const SLOT_WIN_CLOSE: u32 = 2u32
 
 struct Handles {
@@ -70,6 +72,7 @@ struct Handles {
     recent_scroll: u64 = 0u64
     recent_empty: u64 = 0u64
     scheme_btns: Vec<u64> = []
+    file_bar: u64 = 0u64
 }
 
 struct AppState {
@@ -104,6 +107,22 @@ struct AppState {
     hemingway: bool = false
     snapshot_dirty: bool = false
     last_snapshot_ms: u64 = 0u64
+    /// Unique id of this document session's snapshot file (multi-recovery).
+    snapshot_id: str = ""
+    /// Explicitly chosen spell language override ("" = auto/default).
+    spell_override: str = ""
+    /// An external change to the backing file is awaiting Reload/Dismiss.
+    file_changed: bool = false
+    /// Debounced highlight/stats scheduling (reference uses 150/50 ms).
+    highlight_dirty: bool = false
+    highlight_due_ms: u64 = 0u64
+    stats_dirty: bool = false
+    stats_due_ms: u64 = 0u64
+    /// Recovery review dialog + its dynamic row container.
+    recovery_dialog: u64 = 0u64
+    recovery_box: u64 = 0u64
+    recovery_review: bool = false
+    pending_recovery_id: str = ""
     search_visible: bool = false
     replace_visible: bool = false
     case_sensitive: bool = false
@@ -273,19 +292,30 @@ priv fn update_preview(h: Handles, mut st: AppState) needs { Shim, std.sys.Proce
 
 priv fn save_to(h: Handles, mut st: AppState, path: str) -> bool needs { Shim, std.sys.Fs, std.sys.Env } {
     let text = get_text(h.buf)
+    // Cancel the external-change monitor around our own atomic write so the
+    // save does not raise the "file changed on disk" banner.
+    file_unwatch_s()
     if write_file_text(path, text) {
         let flow = flow_after_save(path.clone())
         st.current_path = flow.path.clone()
         st.dirty = flow.dirty
         st.snapshot_dirty = false
-        delete_snapshot_host()
+        delete_named_snapshot_host(st.snapshot_id.clone())
         Shim.revealer_set_reveal_child(h.recovery_bar, 0i32)
+        // A session-chosen spell language persists on first save (reference
+        // save_tab_to); an empty override leaves any existing metadata untouched.
+        if !st.spell_override.is_empty() {
+            file_set_spell_language_s(path.clone(), st.spell_override.clone())
+        }
+        file_watch_s(path.clone())
         update_title(h, st)
         st.last_snapshot_ms = 0u64
         recent_add_s(path.clone())
         toast_s(h.overlay, "Saved", 2000u32)
         true
     } else {
+        // The write failed: keep monitoring the previous backing file.
+        if !st.current_path.is_empty() { file_watch_s(st.current_path.clone()) }
         show_info_dialog(h, mut st, "Could not save file", "Could not write ${leaf(path.clone())}. Check the file permissions and available disk space.")
         false
     }
@@ -302,9 +332,12 @@ priv fn open_path(h: Handles, mut st: AppState, path: str) needs { Shim, std.sys
             st.dirty = flow.dirty
             st.snapshot_dirty = false
             st.last_snapshot_ms = 0u64
+            st.file_changed = false
             st.security_level = evaluate_security(text.clone(), false, st.security_policy)
-            delete_snapshot_host()
+            // Opening another document discards this session's old snapshot.
+            delete_named_snapshot_host(st.snapshot_id.clone())
             Shim.revealer_set_reveal_child(h.recovery_bar, 0i32)
+            Shim.revealer_set_reveal_child(h.file_bar, 0i32)
             update_title(h, st)
             update_status(h.status_lbl, h.buf)
             let want_code = st.code_mode_pref || is_code_file_path(path.clone())
@@ -315,6 +348,9 @@ priv fn open_path(h: Handles, mut st: AppState, path: str) needs { Shim, std.sys
                 update_highlight(h, loaded, st.code_mode)
                 if st.focus_active { update_focus(h, loaded) }
             }
+            // Per-file spell language, then monitor external changes.
+            sync_file_spell_language(h, mut st, path.clone())
+            file_watch_s(path.clone())
             if st.preview_visible {
                 st.preview_dirty = true
                 st.last_preview_ms = 0u64
@@ -750,6 +786,207 @@ priv fn set_spell_enabled(h: Handles, mut st: AppState, on: bool) needs { Shim }
     }
 }
 
+/// Apply the per-file stored spell language, resetting to the auto default
+/// when the file carries no metadata (`05-file-formats...md` §4).
+priv fn sync_file_spell_language(h: Handles, mut st: AppState, path: str) needs { Shim } {
+    let stored = file_spell_language_s(path)
+    if stored.is_empty() {
+        spellcheck_set_language_s(h.buf, "")
+        st.spell_override = ""
+    } else {
+        spellcheck_set_language_s(h.buf, stored)
+        st.spell_override = stored
+    }
+}
+
+/// A language picked in the built-in context menu: remember it and persist it
+/// on the backing file (GVFS metadata + xattr).
+priv fn on_spell_language_changed(h: Handles, mut st: AppState, lang: str) needs { Shim } {
+    st.spell_override = lang.clone()
+    if !st.current_path.is_empty() {
+        file_set_spell_language_s(st.current_path.clone(), lang)
+    }
+}
+
+// ---- External file changes ------------------------------------------------
+
+priv fn show_file_changed(h: Handles, mut st: AppState) needs { Shim } {
+    if st.file_changed || st.current_path.is_empty() { return }
+    st.file_changed = true
+    Shim.revealer_set_reveal_child(h.file_bar, 1i32)
+}
+
+priv fn dismiss_file_changed(h: Handles, mut st: AppState) needs { Shim } {
+    st.file_changed = false
+    Shim.revealer_set_reveal_child(h.file_bar, 0i32)
+}
+
+priv fn reload_from_disk(h: Handles, mut st: AppState)
+needs { Shim, std.sys.Fs, std.sys.Env } {
+    let path = st.current_path.clone()
+    st.file_changed = false
+    Shim.revealer_set_reveal_child(h.file_bar, 0i32)
+    if path.is_empty() { return }
+    open_path(h, mut st, path)
+}
+
+// ---- Recovery review dialog (Open / Discard) ------------------------------
+
+priv fn close_recovery_dialog(mut st: AppState) needs { Shim } {
+    if st.recovery_dialog != 0u64 {
+        let d = st.recovery_dialog
+        st.recovery_dialog = 0u64
+        st.recovery_box = 0u64
+        Shim.window_close(d)
+    }
+}
+
+priv fn populate_recovery_rows(h: Handles, st: AppState)
+needs { Shim, std.sys.Fs, std.sys.Env } {
+    if st.recovery_box == 0u64 { return }
+    Shim.box_clear(st.recovery_box)
+    let entries = list_recoveries_host()
+    if entries.len() == 0u64 {
+        let empty = label_new_s("No recovered files")
+        widget_add_css_class_s(empty, "dim-label")
+        Shim.box_append(st.recovery_box, empty)
+        return
+    }
+    for entry in entries {
+        let id = entry.id.clone()
+        let original = entry.original.clone()
+        let preview = entry.preview.clone()
+        let row = Shim.box_new(0i32, 8i32)
+        Shim.widget_set_margins(row, 6i32, 6i32, 6i32, 6i32)
+        let texts = Shim.box_new(1i32, 2i32)
+        Shim.widget_set_expand(texts, 1i32, 0i32)
+        let title = label_new_s(recovery_entry_title(original))
+        Shim.label_set_xalign(title, 0.0f32)
+        Shim.label_set_ellipsize(title, 3i32)
+        widget_add_css_class_s(title, "heading")
+        let sub = label_new_s(preview)
+        Shim.label_set_xalign(sub, 0.0f32)
+        Shim.label_set_wrap(sub, 1i32)
+        Shim.label_set_ellipsize(sub, 3i32)
+        Shim.label_set_width_chars(sub, 40i32)
+        widget_add_css_class_s(sub, "dim-label")
+        Shim.box_append(texts, title)
+        Shim.box_append(texts, sub)
+        let open_btn = action_button_new_s("Open", "rec_open:${id}")
+        let discard_btn = action_button_new_s("Discard", "rec_discard:${id}")
+        widget_add_css_class_s(discard_btn, "destructive-action")
+        Shim.box_append(row, texts)
+        Shim.box_append(row, open_btn)
+        Shim.box_append(row, discard_btn)
+        Shim.box_append(st.recovery_box, row)
+    }
+}
+
+priv fn open_recovery_dialog(h: Handles, mut st: AppState)
+needs { Shim, std.sys.Fs, std.sys.Env } {
+    if st.recovery_dialog != 0u64 {
+        Shim.window_present(st.recovery_dialog)
+        return
+    }
+    let dlg = aux_window_new_s(h.win, "Recovery & Snapshots", 580i32, 600i32,
+                               SLOT_RECOVERY_DIALOG_CLOSE, 1i32)
+    if dlg == 0u64 { return }
+    st.recovery_dialog = dlg
+    let root = Shim.box_new(1i32, 10i32)
+    Shim.widget_set_margins(root, 16i32, 16i32, 16i32, 16i32)
+    let heading = label_new_s("Recovered Files")
+    widget_add_css_class_s(heading, "title-2")
+    Shim.label_set_xalign(heading, 0.0f32)
+    Shim.box_append(root, heading)
+    let desc = label_new_s("Autosave snapshots waiting to be reviewed. Open restores a snapshot into this editor; Discard permanently removes its files.")
+    Shim.label_set_wrap(desc, 1i32)
+    Shim.label_set_width_chars(desc, 52i32)
+    widget_add_css_class_s(desc, "dim-label")
+    Shim.box_append(root, desc)
+    let pref_row = Shim.box_new(0i32, 8i32)
+    let pref_lbl = label_new_s("At startup, list recoveries here instead of restoring the latest snapshot")
+    Shim.label_set_wrap(pref_lbl, 1i32)
+    Shim.widget_set_expand(pref_lbl, 1i32, 0i32)
+    let pref_btn = toggle_action_new_s("List at startup", "rec_pref_review")
+    Shim.widget_set_action_active(pref_btn, if st.recovery_review { 1i32 } else { 0i32 })
+    Shim.box_append(pref_row, pref_lbl)
+    Shim.box_append(pref_row, pref_btn)
+    Shim.box_append(root, pref_row)
+    let list_box = Shim.box_new(1i32, 4i32)
+    st.recovery_box = list_box
+    let scroll = Shim.scrolled_window_new()
+    Shim.widget_set_expand(scroll, 1i32, 1i32)
+    Shim.scrolled_window_set_policy(scroll, 1i32, 1i32)
+    Shim.scrolled_window_set_child(scroll, list_box)
+    Shim.box_append(root, scroll)
+    let close_row = Shim.box_new(0i32, 8i32)
+    let close_btn = action_button_new_s("Close", "recovery_close")
+    Shim.widget_set_align(close_btn, 2i32, 0i32)
+    Shim.box_append(close_row, close_btn)
+    Shim.box_append(root, close_row)
+    Shim.window_set_child(dlg, root)
+    Shim.window_present(dlg)
+    populate_recovery_rows(h, st)
+}
+
+/// Load snapshot text into the editor and restore its document association,
+/// banner, code mode, spell language and file monitor. Shared by startup
+/// recovery and the Recovery dialog's Open action.
+priv fn restore_snapshot(h: Handles, mut st: AppState, text: str, original: str,
+                         id: str, announce: bool)
+needs { Shim, std.sys.Fs, std.sys.Env } {
+    st.skip_next_change = true
+    buffer_set_text_s(h.buf, text.clone())
+    Shim.buffer_clear_history(h.buf)
+    let orig = original.trim().clone()
+    let orig_exists = if orig.is_empty() {
+        true
+    } else {
+        try { std.sys.Fs.exists(orig.clone())? } catch { std.sys.IoError { .. } => false }
+    }
+    let flow = flow_after_recovery_checked(original.clone(), orig_exists)
+    st.current_path = flow.path.clone()
+    st.dirty = flow.dirty
+    st.snapshot_id = id.clone()
+    st.snapshot_dirty = false
+    st.last_snapshot_ms = 0u64
+    st.file_changed = false
+    Shim.revealer_set_reveal_child(h.file_bar, 0i32)
+    st.security_level = evaluate_security(text.clone(), flow.path.is_empty(), st.security_policy)
+    label_set_text_s(h.recovery_lbl, recovery_banner_text_checked(original.clone(), orig_exists))
+    Shim.revealer_set_reveal_child(h.recovery_bar, 1i32)
+    update_title(h, st)
+    update_status(h.status_lbl, h.buf)
+    let want_code = st.code_mode_pref || is_code_file_path(flow.path.clone())
+    if want_code != st.code_mode {
+        apply_code_mode(h, mut st, want_code)
+    } else {
+        update_highlight(h, text.clone(), st.code_mode)
+        if st.focus_active { update_focus(h, text.clone()) }
+    }
+    sync_file_spell_language(h, mut st, flow.path.clone())
+    if flow.path.is_empty() { file_unwatch_s() } else { file_watch_s(flow.path.clone()) }
+    if announce {
+        let preview = first_line_preview(text.clone())
+        let msg = if preview.is_empty() { "Recovered unsaved document" } else { "Recovered: ${preview}" }
+        toast_s(h.overlay, msg, 3000u32)
+    }
+}
+
+priv fn apply_recovery_id(h: Handles, mut st: AppState, id: str)
+needs { Shim, std.sys.Fs, std.sys.Env } {
+    match load_recovery_by_id_host(id.clone()) {
+        .Some(rec) => {
+            restore_snapshot(h, mut st, rec.text, rec.original, id, true)
+            close_recovery_dialog(mut st)
+        }
+        .None => {
+            toast_s(h.overlay, "Snapshot could not be read", 2600u32)
+            populate_recovery_rows(h, st)
+        }
+    }
+}
+
 // ---- Informational dialog, unsaved guard, document lifecycle -------------
 
 priv fn close_info_dialog(mut st: AppState) needs { Shim } {
@@ -833,7 +1070,10 @@ priv fn close_app_now(h: Handles, mut st: AppState) needs { Shim, std.sys.Fs, st
     close_info_dialog(mut st)
     close_unsaved_dialog(mut st)
     close_prefs_dialog(mut st)
+    close_recovery_dialog(mut st)
+    file_unwatch_s()
     delete_snapshot_host()
+    delete_named_snapshot_host(st.snapshot_id.clone())
     st.running = false
 }
 
@@ -845,8 +1085,14 @@ priv fn reset_document(h: Handles, mut st: AppState) needs { Shim, std.sys.Fs, s
     st.dirty = false
     st.snapshot_dirty = false
     st.last_snapshot_ms = 0u64
-    delete_snapshot_host()
+    st.file_changed = false
+    delete_named_snapshot_host(st.snapshot_id.clone())
+    file_unwatch_s()
     Shim.revealer_set_reveal_child(h.recovery_bar, 0i32)
+    Shim.revealer_set_reveal_child(h.file_bar, 0i32)
+    // A new unsaved document uses the auto spell language.
+    st.spell_override = ""
+    spellcheck_set_language_s(h.buf, "")
     st.security_level = .Unrestricted
     if st.search_visible { close_search(h, mut st) }
     if st.code_mode {
@@ -872,6 +1118,12 @@ priv fn run_pending_action(h: Handles, mut st: AppState) needs { Shim, std.sys.F
         reset_document(h, mut st)
     } else if action == "tutorial" {
         open_tutorial(h, mut st)
+    } else if action == "rec_open" {
+        let rec_id = st.pending_recovery_id.clone()
+        st.pending_recovery_id = ""
+        if !rec_id.is_empty() {
+            apply_recovery_id(h, mut st, rec_id)
+        }
     } else if action == "close" || action == "quit" {
         close_app_now(h, mut st)
     }
@@ -1268,6 +1520,8 @@ priv fn handle_key(h: Handles, mut st: AppState, action: i64, text: str) needs {
             close_info_dialog(mut st)
         } else if st.export_dialog != 0u64 {
             close_export_dialog(mut st)
+        } else if st.recovery_dialog != 0u64 {
+            close_recovery_dialog(mut st)
         }
     } else if action == 10i64 {
         open_search(h, mut st, false)
@@ -1318,6 +1572,14 @@ priv fn handle_key(h: Handles, mut st: AppState, action: i64, text: str) needs {
         request_document_action(h, mut st, "new")
     } else if action == 28i64 {
         run_format_command(h, mut st, "fmt_rule")
+    } else if action == 29i64 {
+        // F8: toggle Code Mode (mirrors the Code headerbar toggle).
+        let next_code = !st.code_mode
+        st.code_mode_pref = next_code
+        apply_code_mode(h, mut st, next_code)
+    } else if action == 60i64 {
+        // Ctrl+, opens the recovery review / preferences list.
+        open_recovery_dialog(h, mut st)
     } else if action == 30i64 {
         run_format_command(h, mut st, "fmt_bold")
     } else if action == 31i64 {
@@ -1341,10 +1603,17 @@ priv fn handle_text_changed(h: Handles, mut st: AppState) needs { Shim } {
     st.dirty = true
     st.snapshot_dirty = true
     update_title(h, st)
-    update_status(h.status_lbl, h.buf)
-    let text = get_text(h.buf)
-    update_highlight(h, text, st.code_mode)
-    if st.focus_active { update_focus(h, text) }
+    // Coalesce the expensive full-document scans (reference: highlight 150 ms,
+    // stats 50 ms after the last edit) so fast typing never re-scans per key.
+    let now = Shim.monotonic_ms()
+    st.stats_dirty = true
+    st.stats_due_ms = now + 60u64
+    st.highlight_dirty = true
+    st.highlight_due_ms = now + 140u64
+    if st.focus_active {
+        let focus_text = get_text(h.buf)
+        update_focus(h, focus_text)
+    }
     if st.search_visible { refresh_search(h, mut st, false) }
     if st.preview_visible { st.preview_dirty = true }
 }
@@ -1386,6 +1655,11 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
     }
     if ev.kind == gobject.EV_CLOSE_REQUEST && ev.slot == SLOT_INFO_DIALOG_CLOSE {
         st.info_dialog = 0u64
+        return
+    }
+    if ev.kind == gobject.EV_CLOSE_REQUEST && ev.slot == SLOT_RECOVERY_DIALOG_CLOSE {
+        st.recovery_dialog = 0u64
+        st.recovery_box = 0u64
         return
     }
     if ev.kind == gobject.EV_CLICKED && ev.slot == SLOT_ACTION {
@@ -1475,6 +1749,28 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
             close_search(h, mut st)
         } else if text == "recovery_dismiss" {
             Shim.revealer_set_reveal_child(h.recovery_bar, 0i32)
+        } else if text == "recovery_open" {
+            open_recovery_dialog(h, mut st)
+        } else if text == "recovery_close" {
+            close_recovery_dialog(mut st)
+        } else if text == "file_changed_external" {
+            show_file_changed(h, mut st)
+        } else if text == "file_reload" {
+            reload_from_disk(h, mut st)
+        } else if text == "file_dismiss" {
+            dismiss_file_changed(h, mut st)
+        } else if text.starts_with("rec_open:") {
+            let rec_id = text[9u64..text.len()].clone()
+            if st.dirty {
+                st.pending_recovery_id = rec_id
+                open_unsaved_dialog(h, mut st, "rec_open")
+            } else {
+                apply_recovery_id(h, mut st, rec_id)
+            }
+        } else if text.starts_with("rec_discard:") {
+            let rec_id = text[12u64..text.len()].clone()
+            discard_recovery_host(rec_id)
+            populate_recovery_rows(h, st)
         } else if text == "info_close" {
             close_info_dialog(mut st)
         } else if text == "open_file_dialog" {
@@ -1623,7 +1919,13 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
                     else { "system" }
                 apply_scheme(h, mut st, sid)
             }
+        } else if text == "rec_pref_review" {
+            st.recovery_review = active
+            let _ = set_recovery_review_enabled_host(active)
         }
+    } else if ev.kind == gobject.EV_VALUE_CHANGED && ev.slot == SLOT_SPELL_LANG {
+        // Language chosen from the built-in spelling context menu.
+        on_spell_language_changed(h, mut st, text.clone())
     } else if ev.kind == gobject.EV_VALUE_CHANGED && ev.slot == SLOT_SEARCH_ENTRY {
         st.find_needle = text.clone()
         refresh_search(h, mut st, true)
@@ -2143,6 +2445,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         // Undo/Redo live in the main menu to keep the header compact.
         let undo_btn = action_button_new_s("Undo", "undo")
         let redo_btn = action_button_new_s("Redo", "redo")
+        Shim.header_bar_pack_start(header, action_button_new_s("Recoveries", "recovery_open"))
         let preview_toggle_btn = toggle_action_new_s("Preview", "toggle_preview")
         let search_toggle_btn = toggle_action_new_s("Find", "toggle_search")
         let focus_btn = toggle_action_new_s("Focus", "focus_mode")
@@ -2361,6 +2664,19 @@ pub fn main() -> u8 needs { std.sys.Host } {
         Shim.revealer_set_reveal_child(recovery_bar, 0i32)
         Shim.widget_set_margins(recovery_row, 4i32, 4i32, 12i32, 12i32)
 
+        // External file-change banner (Reload / Dismiss).
+        let file_bar = Shim.revealer_new()
+        let file_row = Shim.box_new(0i32, 6i32)
+        Shim.box_append(file_row, image_new_s("dialog-warning-symbolic", 16i32))
+        let file_lbl = label_new_s("This file was changed on disk. Reload to get the latest version.")
+        Shim.widget_set_expand(file_lbl, 1i32, 0i32)
+        Shim.box_append(file_row, file_lbl)
+        Shim.box_append(file_row, action_button_new_s("Reload", "file_reload"))
+        Shim.box_append(file_row, action_button_new_s("Dismiss", "file_dismiss"))
+        Shim.revealer_set_child(file_bar, file_row)
+        Shim.revealer_set_reveal_child(file_bar, 0i32)
+        Shim.widget_set_margins(file_row, 4i32, 4i32, 12i32, 12i32)
+
         let status_lbl = label_new_s("0 words · 0 characters")
         Shim.label_set_xalign(status_lbl, 1.0f32)
         Shim.widget_set_expand(status_lbl, 1i32, 0i32)
@@ -2402,6 +2718,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 
         let root_box = Shim.box_new(1i32, 0i32)
         Shim.box_append(root_box, search_box)
+        Shim.box_append(root_box, file_bar)
         Shim.box_append(root_box, recovery_bar)
         Shim.box_append(root_box, hpaned)
         Shim.box_append(root_box, status_box)
@@ -2451,6 +2768,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             recent_scroll: recent_scroll,
             recent_empty: recent_empty,
             scheme_btns: scheme_btns,
+            file_bar: file_bar,
         }
         let initial_mode = parse_preview_mode(prefs.preview_mode.clone())
         let initial_policy = parse_security_policy(prefs.security.clone())
@@ -2462,6 +2780,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
             preview_mode: initial_mode,
             security_policy: initial_policy,
         }
+        st.snapshot_id = snapshot_id_s()
+        st.recovery_review = recovery_review_enabled_host()
         update_title(h, st)
 
         // Restore persisted appearance and window state before the first
@@ -2474,31 +2794,14 @@ pub fn main() -> u8 needs { std.sys.Host } {
         // Startup recovery: restore an autosaved snapshot when present,
         // re-associating the backing file recorded in its `.orig` companion.
         let had_recovery = false
-        match load_snapshot_host() {
-            .Some(rec) => {
-                let preview = first_line_preview(rec.text)
-                st.skip_next_change = true
-                buffer_set_text_s(buf, rec.text)
-                Shim.buffer_clear_history(buf)
-                let orig = rec.original.trim().clone()
-                let orig_exists = if orig.is_empty() { true } else {
-                    try { std.sys.Fs.exists(orig.clone())? } catch { std.sys.IoError { .. } => false }
+        if !st.recovery_review {
+            match load_newest_recovery_host() {
+                .Some(rec) => {
+                    restore_snapshot(h, mut st, rec.text, rec.original, rec.id, true)
+                    had_recovery = true
                 }
-                let flow = flow_after_recovery_checked(rec.original.clone(), orig_exists)
-                st.current_path = flow.path.clone()
-                st.dirty = flow.dirty
-                st.security_level = evaluate_security(rec.text.clone(), flow.path.is_empty(), st.security_policy)
-                label_set_text_s(h.recovery_lbl, recovery_banner_text_checked(rec.original.clone(), orig_exists))
-                Shim.revealer_set_reveal_child(h.recovery_bar, 1i32)
-                update_title(h, st)
-                update_status(status_lbl, buf)
-                let want_code = st.code_mode_pref || is_code_file_path(flow.path.clone())
-                if want_code { apply_code_mode(h, mut st, true) }
-                let toast = if preview.is_empty() { "Recovered unsaved document" } else { "Recovered: ${preview}" }
-                toast_s(overlay, toast, 3000u32)
-                had_recovery = true
+                .None => {}
             }
-            .None => {}
         }
 
         // Command-line file argument: open the first existing path.
@@ -2535,6 +2838,16 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 i += 1u64
             }
             let now = Shim.monotonic_ms()
+            // Debounced full-document scans (coalesced after the last edit).
+            if st.highlight_dirty && now >= st.highlight_due_ms {
+                st.highlight_dirty = false
+                let hl_text = get_text(buf)
+                update_highlight(h, hl_text, st.code_mode)
+            }
+            if st.stats_dirty && now >= st.stats_due_ms {
+                st.stats_dirty = false
+                update_status(status_lbl, buf)
+            }
             if st.preview_visible && st.preview_dirty {
                 let due = st.last_preview_ms == 0u64 || now >= st.last_preview_ms + 200u64
                 if due { update_preview(h, mut st) }
@@ -2545,10 +2858,12 @@ pub fn main() -> u8 needs { std.sys.Host } {
             if st.snapshot_dirty && st.last_snapshot_ms != 0u64 && now >= st.last_snapshot_ms + 5000u64 {
                 let snap_text = get_text(buf)
                 if snap_text.trim().is_empty() {
-                    delete_snapshot_host()
-                } else {
+                    delete_named_snapshot_host(st.snapshot_id.clone())
+                } else if !st.file_changed {
+                    // Do not overwrite recovery state while an external edit
+                    // is awaiting the user's Reload/Dismiss choice.
                     let path_copy = st.current_path.clone()
-                    let _ = write_snapshot_host(snap_text, path_copy)
+                    let _ = write_named_snapshot_host(st.snapshot_id.clone(), snap_text, path_copy)
                 }
                 st.last_snapshot_ms = now
                 st.snapshot_dirty = false

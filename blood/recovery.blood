@@ -8,6 +8,8 @@ namespace griffel
 pub struct RecoveryData {
     pub text: str = ""
     pub original: str = ""
+    /// Snapshot id this data was loaded from ("" for the legacy fixed path).
+    pub id: str = ""
 }
 
 fn home_state_base(home: Option<str>) -> str {
@@ -57,6 +59,12 @@ pub fn first_line_preview(text: str) -> str {
         }
     }
     ""
+}
+
+/// Row title for a recovery entry: the original file name, or "Unsaved document".
+pub fn recovery_entry_title(original: str) -> str {
+    let p = original.trim()
+    if p.is_empty() { "Unsaved document" } else { leaf(p) }
 }
 
 /// UI-facing document association state. Recovery and open/save flows
@@ -218,6 +226,169 @@ pub fn delete_snapshot_host() needs { std.sys.Fs, std.sys.Env } {
     delete_snapshot_in(state_base_from(xdg, home))
 }
 
+// ---- Multiple uniquely-named snapshots (review list) --------------------
+//
+// The reference app gives every tab a random snapshot file so several crashed
+// sessions accumulate and can be reviewed in Preferences. The single-window
+// Blood port keeps one snapshot id per document session; old ids survive
+// crashes and are listed by `list_recoveries_*`. The legacy fixed name
+// `session.md` is just another entry and is migrated transparently.
+
+/// One snapshot waiting to be reviewed (Open / Discard in the Recovery dialog).
+@derive(Eq, Show)
+pub struct RecoveryEntry {
+    /// Snapshot file name inside the snapshots directory (also its stable id).
+    pub id: str = ""
+    /// Absolute path of the snapshot file.
+    pub path: str = ""
+    /// Original document path recorded in the `.orig` companion ("" for unsaved).
+    pub original: str = ""
+    /// First non-empty line, clipped to 80 chars.
+    pub preview: str = ""
+}
+
+pub fn snapshot_file_in(base: str, id: str) -> str {
+    std.path.join(snapshot_dir_in(base), id)
+}
+
+fn read_text_or_empty(path: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+}
+
+/// Write a uniquely-named snapshot `<dir>/<id>` plus its `<id>.orig` companion.
+/// Empty content is never snapshotted. Returns false on write failure.
+pub fn write_named_snapshot_in(base: str, id: str, text: str, original: str) -> bool
+needs { std.sys.Fs } {
+    if id.is_empty() || text.trim().is_empty() { return false }
+    let _ = ensure_snapshot_dir_in(base)
+    let path = snapshot_file_in(base, id)
+    let snap_bytes = std.bytes.of_str(text)
+    let wrote = try {
+        std.sys.Fs.write_atomic(path, snap_bytes.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !wrote { return false }
+    let comp = companion_path(path)
+    if original.is_empty() {
+        let _ = remove_if_exists(comp)
+    } else {
+        let orig_bytes = std.bytes.of_str(original)
+        let _ = try {
+            std.sys.Fs.write_atomic(comp, orig_bytes.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+    true
+}
+
+/// All non-empty snapshots in the directory, ordered by id (newest last for
+/// the timestamp-prefixed ids the app generates). Orphan `.orig` companions
+/// are ignored; unreadable entries are skipped.
+pub fn list_recoveries_in(base: str) -> Vec<RecoveryEntry> needs { std.sys.Fs } {
+    let dir = snapshot_dir_in(base)
+    let names: Vec<str> = []
+    let entries = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => { return [] }
+    }
+    for e in entries {
+        if e.name.is_empty() || e.name.ends_with(".orig") { continue }
+        names.push(e.name.clone())
+    }
+    names.sort()
+    let out: Vec<RecoveryEntry> = []
+    for id in names {
+        let path = snapshot_file_in(base, id.clone())
+        let text = read_text_or_empty(path.clone())
+        if text.trim().is_empty() { continue }
+        let original = read_text_or_empty(companion_path(path.clone()))
+        out.push(RecoveryEntry {
+            id: id.clone(),
+            path: path.clone(),
+            original: original.trim().clone(),
+            preview: first_line_preview(text),
+        })
+    }
+    out
+}
+
+/// Permanently remove one snapshot and its companion file.
+pub fn discard_recovery_in(base: str, id: str) needs { std.sys.Fs } {
+    if id.is_empty() { return }
+    let path = snapshot_file_in(base, id)
+    let _ = remove_if_exists(path)
+    let _ = remove_if_exists(companion_path(path))
+}
+
+/// Load one named snapshot by id.
+pub fn load_recovery_by_id_in(base: str, id: str) -> Option<RecoveryData> needs { std.sys.Fs } {
+    if id.is_empty() { return .None }
+    let path = snapshot_file_in(base, id)
+    let present = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !present { return .None }
+    let text = read_text_or_empty(path.clone())
+    if text.trim().is_empty() { return .None }
+    let original = read_text_or_empty(companion_path(path))
+    .Some(RecoveryData { text, original: original.trim().clone(), id: id.clone() })
+}
+
+/// Load the newest snapshot (last in id order), used by startup auto-restore.
+pub fn load_newest_recovery_in(base: str) -> Option<RecoveryData> needs { std.sys.Fs } {
+    let entries = list_recoveries_in(base)
+    if entries.len() == 0u64 { return .None }
+    let last_id = entries[entries.len() - 1u64].id.clone()
+    load_recovery_by_id_in(base, last_id)
+}
+
+/// Remove one named snapshot (used after a successful save / clean close).
+pub fn delete_named_snapshot_in(base: str, id: str) needs { std.sys.Fs } {
+    if id.is_empty() { return }
+    discard_recovery_in(base, id)
+}
+
+fn state_base_host() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_STATE_HOME")
+    let home = std.sys.Env.var("HOME")
+    state_base_from(xdg, home)
+}
+
+pub fn write_named_snapshot_host(id: str, text: str, original: str) -> bool
+needs { std.sys.Fs, std.sys.Env } {
+    write_named_snapshot_in(state_base_host(), id, text, original)
+}
+
+pub fn list_recoveries_host() -> Vec<RecoveryEntry> needs { std.sys.Fs, std.sys.Env } {
+    list_recoveries_in(state_base_host())
+}
+
+pub fn discard_recovery_host(id: str) needs { std.sys.Fs, std.sys.Env } {
+    discard_recovery_in(state_base_host(), id)
+}
+
+pub fn load_recovery_by_id_host(id: str) -> Option<RecoveryData> needs { std.sys.Fs, std.sys.Env } {
+    load_recovery_by_id_in(state_base_host(), id)
+}
+
+pub fn load_newest_recovery_host() -> Option<RecoveryData> needs { std.sys.Fs, std.sys.Env } {
+    load_newest_recovery_in(state_base_host())
+}
+
+pub fn delete_named_snapshot_host(id: str) needs { std.sys.Fs, std.sys.Env } {
+    delete_named_snapshot_in(state_base_host(), id)
+}
+
 // ---- Tests ---------------------------------------------------------------
 
 test "recovery_paths_and_preview" {
@@ -315,5 +486,63 @@ test "recovery_reassociates_original_file" {
             }
             .None => assert false
         }
+    }
+}
+
+test "multiple_named_snapshots_list_load_discard" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("griffel-recovery-multi-")?
+        defer td.close_quiet()
+        let base = td.path()
+        let id1 = "snap-20260101-120000-aaaa1111"
+        let id2 = "snap-20260102-093000-bbbb2222"
+        assert write_named_snapshot_in(base, id2, "Second document\nbody two", "/tmp/two.md")
+        assert write_named_snapshot_in(base, id1, "First line here\nmore", "/tmp/one.md")
+        // Legacy fixed-name snapshot is listed as another entry.
+        assert write_snapshot_in(base, "Legacy session body", "/tmp/legacy.md")
+        // Empty snapshots and orphan companions are ignored.
+        let dir = snapshot_dir_in(base)
+        std.sys.Fs.write_atomic(std.path.join(dir, "empty"), std.bytes.of_str("  \n ").view_of())?
+        std.sys.Fs.write_atomic(std.path.join(dir, "orphan.orig"), std.bytes.of_str("/tmp/x").view_of())?
+
+        let list = list_recoveries_in(base)
+        // Lexicographic order: "session.md" ("se") precedes "snap-" ("sn"),
+        // then the timestamp-prefixed ids run oldest first.
+        assert list.len() == 3u64
+        assert list[0u64].id == "session.md"
+        assert list[1u64].id == id1
+        assert list[2u64].id == id2
+        assert list[1u64].preview == "First line here"
+        assert list[1u64].original == "/tmp/one.md"
+        assert list[2u64].preview == "Second document"
+        assert list[0u64].original == "/tmp/legacy.md"
+
+        match load_recovery_by_id_in(base, id1) {
+            .Some(r) => {
+                assert r.text == "First line here\nmore"
+                assert r.original == "/tmp/one.md"
+            }
+            .None => assert false
+        }
+        assert load_recovery_by_id_in(base, "missing-id") is .None
+
+        discard_recovery_in(base, id1)
+        let after = list_recoveries_in(base)
+        assert after.len() == 2u64
+        assert after[0u64].id == "session.md"
+        assert after[1u64].id == id2
+        // Discard removes the snapshot and its companion.
+        let snap_exists = try { std.sys.Fs.exists(snapshot_file_in(base, id1))? } catch {
+            std.sys.IoError { .. } => true
+        }
+        let comp_exists = try { std.sys.Fs.exists(companion_path(snapshot_file_in(base, id1)))? } catch {
+            std.sys.IoError { .. } => true
+        }
+        assert !snap_exists
+        assert !comp_exists
+
+        delete_named_snapshot_in(base, id2)
+        delete_snapshot_in(base)
+        assert list_recoveries_in(base).len() == 0u64
     }
 }

@@ -29,6 +29,7 @@ pub extern service Shim {
     fn box_new(vertical: i32, spacing: i32) -> u64 = "gr_box_new"
     fn box_append(b: u64, child: u64) = "gr_box_append"
     fn box_remove(b: u64, child: u64) = "gr_box_remove"
+    fn box_clear(b: u64) = "gr_box_clear"
     fn paned_new(vertical: i32) -> u64 = "gr_paned_new"
     fn paned_set_start_child(p: u64, child: u64) = "gr_paned_set_start_child"
     fn paned_set_end_child(p: u64, child: u64) = "gr_paned_set_end_child"
@@ -159,6 +160,7 @@ pub extern service Shim {
     fn spellcheck_available() -> i32 = "gr_spellcheck_available"
     fn spellcheck_attach(buf: u64, enabled: i32) -> u64 = "gr_spellcheck_attach"
     fn spellcheck_set_enabled(buf: u64, enabled: i32) = "gr_spellcheck_set_enabled"
+    fn spellcheck_set_language(buf: u64, lang: [u8]) = "gr_spellcheck_set_language"
     fn spellcheck_language(buf: u64, mut out: [u8]) -> u64 = "gr_spellcheck_language"
 
     // UI parity additions.
@@ -182,11 +184,15 @@ pub extern service Shim {
     fn recent_add(path: [u8]) = "gr_recent_add"
     fn recent_remove(path: [u8]) = "gr_recent_remove"
     fn recent_list(mut out: [u8]) -> u64 = "gr_recent_list"
-    fn box_clear(box: u64) = "gr_box_clear"
     fn popover_connect_show(pop: u64, slot: u32) = "gr_popover_connect_show"
     fn about_show(parent: u64, name: [u8], version: [u8], comments: [u8], website: [u8],
                   issue: [u8], developer: [u8], copyright: [u8]) = "gr_about_show"
     fn shortcuts_show(parent: u64) = "gr_shortcuts_show"
+    fn file_spell_language(path: [u8], mut out: [u8]) -> u64 = "gr_file_spell_language"
+    fn file_set_spell_language(path: [u8], lang: [u8]) -> i32 = "gr_file_set_spell_language"
+    fn snapshot_id(mut out: [u8]) -> u64 = "gr_snapshot_id"
+    fn file_watch(path: [u8]) = "gr_file_watch"
+    fn file_unwatch() = "gr_file_unwatch"
 }
 
 pub fn app_new_s(id: str) -> u64 needs { Shim } {
@@ -345,4 +351,43 @@ pub fn recent_list_s() -> str needs { Shim } {
     let n = Shim.recent_list(mut out)
     let len = if n > out.len() { out.len() } else { n }
     std.text.from_utf8_slice(out[0u64..len]) ?? ""
+}
+pub fn spellcheck_set_language_s(buf: u64, lang: str) needs { Shim } {
+    let b = std.bytes.of_str(lang)
+    Shim.spellcheck_set_language(buf, b.view_of())
+}
+
+/// Read the per-file spell language (GVFS metadata or `user.` xattr); "" when unset.
+pub fn file_spell_language_s(path: str) -> str needs { Shim } {
+    if path.is_empty() { return "" }
+    let p = std.bytes.of_str(path)
+    let out = Vec.filled<u8>(128u64, 0u8)
+    let n = Shim.file_spell_language(p.view_of(), mut out)
+    let len = if n > out.len() { out.len() } else { n }
+    std.text.from_utf8_slice(out[0u64..len]) ?? ""
+}
+
+pub fn file_set_spell_language_s(path: str, lang: str) needs { Shim } {
+    if path.is_empty() { return }
+    let p = std.bytes.of_str(path)
+    let l = std.bytes.of_str(lang)
+    let _ = Shim.file_set_spell_language(p.view_of(), l.view_of())
+}
+
+/// Sortable unique snapshot id (`snap-YYYYMMDD-HHMMSS-xxxxxxxx`).
+pub fn snapshot_id_s() -> str needs { Shim } {
+    let out = Vec.filled<u8>(96u64, 0u8)
+    let n = Shim.snapshot_id(mut out)
+    let len = if n > out.len() { out.len() } else { n }
+    std.text.from_utf8_slice(out[0u64..len]) ?? "snap"
+}
+
+pub fn file_watch_s(path: str) needs { Shim } {
+    if path.is_empty() { return }
+    let p = std.bytes.of_str(path)
+    Shim.file_watch(p.view_of())
+}
+
+pub fn file_unwatch_s() needs { Shim } {
+    Shim.file_unwatch()
 }

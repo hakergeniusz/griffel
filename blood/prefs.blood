@@ -399,3 +399,192 @@ test "prefs_host_roundtrip" {
         assert loaded.width == 1111u64
     }
 }
+
+ /// Tiny key=value preferences store for the Blood port.
+ ///
+ /// The reference app persists most settings through GSettings, but the
+ /// Blood package ships no compiled schema, so a small config file under the
+ /// XDG config directory keeps the few port-specific preferences (currently
+ /// the recovery-review switch) testable and dependency-free.
+ namespace griffel
+
+ const PREFS_FILE_NAME: str = "settings.conf"
+ const PREFS_DIR_NAME: str = "griffel-blood"
+ const KEY_RECOVERY_REVIEW: str = "recovery_in_preferences"
+
+ pub fn recovery_prefs_path_in(config_home: Option<str>, home: Option<str>) -> str {
+     let base = match config_home {
+         .Some(v) => {
+             if v.is_empty() {
+                 match home {
+                     .Some(h) => {
+                         if h.is_empty() { "/tmp/griffel-config" }
+                         else { std.path.join(h, ".config") }
+                     }
+                     .None => "/tmp/griffel-config",
+                 }
+             } else { v.clone() }
+         }
+         .None => match home {
+             .Some(h) => {
+                 if h.is_empty() { "/tmp/griffel-config" }
+                 else { std.path.join(h, ".config") }
+             }
+             .None => "/tmp/griffel-config",
+         },
+     }
+     std.path.join(std.path.join(base, PREFS_DIR_NAME), PREFS_FILE_NAME)
+ }
+
+ /// Read one `key=value` line; "" when the key is absent. Lines starting with
+ /// `#` and malformed lines are ignored.
+ pub fn parse_pref(text: str, key: str) -> str {
+     let needle = "${key}="
+     for raw in text.split("\n") {
+         let line = raw.trim()
+         if line.starts_with("#") || !line.starts_with(needle) { continue }
+         let value = line[needle.len()..line.len()].trim()
+         return value.clone()
+     }
+     ""
+ }
+
+ /// Return `text` with `key=value` replaced (first matching line) or appended.
+ pub fn render_pref(text: str, key: str, value: str) -> str {
+     let needle = "${key}="
+     let replacement = "${key}=${value}"
+     let lines = text.split("\n")
+     let out: Vec<str> = []
+     let replaced = false
+     for raw in lines {
+         let line = raw.trim()
+         if !replaced && line.starts_with(needle) {
+             out.push(replacement.clone())
+             replaced = true
+         } else {
+             out.push(raw.clone())
+         }
+     }
+     if !replaced {
+         // Avoid stacking blank lines before the first setting.
+         if out.len() == 1u64 && out[0u64].trim().is_empty() {
+             out.clear()
+         }
+         out.push(replacement)
+     }
+     std.text.join(out, "\n")
+ }
+
+ fn pref_is_true(value: str) -> bool {
+     value == "1" || value == "true" || value == "yes" || value == "on"
+ }
+
+ pub fn recovery_review_from_text(text: str) -> bool {
+     pref_is_true(parse_pref(text, KEY_RECOVERY_REVIEW))
+ }
+
+ pub fn recovery_prefs_path_host() -> str needs { std.sys.Env } {
+     recovery_prefs_path_in(std.sys.Env.var("XDG_CONFIG_HOME"), std.sys.Env.var("HOME"))
+ }
+
+ pub fn read_pref_host(key: str) -> str needs { std.sys.Env, std.sys.Fs } {
+     let path = recovery_prefs_path_host()
+     let text = try { std.sys.Fs.read_text(path)? } catch {
+         std.sys.IoError { .. } => ""
+         std.Malformed { .. } => ""
+     }
+     parse_pref(text, key)
+ }
+
+ fn prefs_dir_host() -> str needs { std.sys.Env } {
+     let p = recovery_prefs_path_host()
+     let slash = p.rfind("/") ?? return p
+     if slash == 0u64 { "/" } else { p[0u64..slash].clone() }
+ }
+
+ pub fn write_pref_host(key: str, value: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+     let path = recovery_prefs_path_host()
+     let existing = try { std.sys.Fs.read_text(path.clone())? } catch {
+         std.sys.IoError { .. } => ""
+         std.Malformed { .. } => ""
+     }
+     let rendered = render_pref(existing, key, value)
+     let dir = prefs_dir_host()
+     let _ = try {
+         std.sys.Fs.make_dir_all(dir)?
+         true
+     } catch {
+         std.sys.IoError { .. } => false
+     }
+     let bytes = std.bytes.of_str(rendered)
+     try {
+         std.sys.Fs.write_atomic(path, bytes.view_of())?
+         true
+     } catch {
+         std.sys.IoError { .. } => false
+     }
+ }
+
+ pub fn recovery_review_enabled_host() -> bool needs { std.sys.Env, std.sys.Fs } {
+     // `read_pref_host` already extracts the value for the key; do not parse
+     // the returned value as a full key=value document again.
+     pref_is_true(read_pref_host(KEY_RECOVERY_REVIEW))
+ }
+
+ pub fn set_recovery_review_enabled_host(on: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
+     write_pref_host(KEY_RECOVERY_REVIEW, if on { "1" } else { "0" })
+ }
+
+ // ---- Tests ---------------------------------------------------------------
+
+ test "prefs_path_and_parse" {
+     assert recovery_prefs_path_in(.Some("/cfg"), .Some("/home/u")) == "/cfg/griffel-blood/settings.conf"
+     assert recovery_prefs_path_in(.None, .Some("/home/u")) == "/home/u/.config/griffel-blood/settings.conf"
+     assert recovery_prefs_path_in(.Some(""), .Some("/home/u")) == "/home/u/.config/griffel-blood/settings.conf"
+     let text = "# comment\nrecovery_in_preferences=1\nother=x\n"
+     assert parse_pref(text, "recovery_in_preferences") == "1"
+     assert parse_pref(text, "other") == "x"
+     assert parse_pref(text, "missing") == ""
+     assert recovery_review_from_text(text)
+     assert !recovery_review_from_text("recovery_in_preferences=0\n")
+     assert !recovery_review_from_text("")
+ }
+
+ test "recovery_review_value_composition" {
+     // read_pref_host returns the bare value; the host predicate must accept
+     // that value directly rather than parsing it as another key=value doc.
+     let value = parse_pref("recovery_in_preferences=1\n", KEY_RECOVERY_REVIEW)
+     assert value == "1"
+     assert pref_is_true(value)
+     assert !pref_is_true(parse_pref("recovery_in_preferences=0\n", KEY_RECOVERY_REVIEW))
+     assert !pref_is_true(parse_pref("", KEY_RECOVERY_REVIEW))
+ }
+
+ test "render_pref_replaces_and_appends" {
+     let updated = render_pref("a=1\nrecovery_in_preferences=0\nb=2\n", "recovery_in_preferences", "1")
+     assert parse_pref(updated, "recovery_in_preferences") == "1"
+     assert parse_pref(updated, "a") == "1"
+     assert parse_pref(updated, "b") == "2"
+     let appended = render_pref("a=1\n", "recovery_in_preferences", "1")
+     assert parse_pref(appended, "recovery_in_preferences") == "1"
+     assert parse_pref(appended, "a") == "1"
+     let from_empty = render_pref("", "recovery_in_preferences", "1")
+     assert parse_pref(from_empty, "recovery_in_preferences") == "1"
+ }
+
+ test "recovery_prefs_host_roundtrip" {
+     provide { std.sys.Host } {
+         let td = std.r#test.TempDir.with_prefix("griffel-prefs-")?
+         defer td.close_quiet()
+         // Point XDG_CONFIG_HOME at the temp dir through the pure path helper by
+         // exercising render/parse on a file written via Fs directly.
+         let path = std.path.join(td.path(), "settings.conf")
+         std.sys.Fs.write_atomic(path, std.bytes.of_str("recovery_in_preferences=0\n").view_of())?
+         let text = std.sys.Fs.read_text(path)?
+         assert !recovery_review_from_text(text)
+         let rendered = render_pref(text, KEY_RECOVERY_REVIEW, "1")
+         std.sys.Fs.write_atomic(path, std.bytes.of_str(rendered).view_of())?
+         let again = std.sys.Fs.read_text(path)?
+         assert recovery_review_from_text(again)
+     }
+ }
