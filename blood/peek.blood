@@ -1,0 +1,542 @@
+/// Inline previews ("peek" popovers, `03-behavior/11-inline-previews.md`):
+/// pure construct detection, footnote extraction and DICT response parsing.
+/// The popover UI lives in `main.blood`; the network/DICT transport and
+/// LaTeX rendering are provided by the native shim.
+namespace griffel
+
+@derive(Eq, Show)
+pub enum PeekTarget {
+    Math { formula: str = "", display: bool = false }
+    Image { path: str = "" }
+    Link { url: str = "" }
+    Footnote { id: str = "" }
+    Word { word: str = "" }
+}
+
+fn peek_char_to_byte(s: str, char_idx: u64) -> u64 {
+    let i = 0u64
+    let c = 0u64
+    while i < s.len() && c < char_idx {
+        let d = std.text.decode_char_bounded(s, i, s.len())
+        i += d.len
+        c += 1u64
+    }
+    i
+}
+
+fn peek_slice_chars(s: str, start_char: u64, end_char: u64) -> str {
+    let a = peek_char_to_byte(s, start_char)
+    let b = peek_char_to_byte(s, end_char)
+    if b <= a || b > s.len() { "" } else { s[a..b].clone() }
+}
+
+fn peek_byte_to_char(s: str, byte_idx: u64) -> u64 {
+    let hi = if byte_idx > s.len() { s.len() } else { byte_idx }
+    let hi = s.floor_char_boundary(hi)
+    std.text.char_count(s[0u64..hi].clone())
+}
+
+fn peek_find_byte(s: str, from: u64, c: u8) -> Option<u64> {
+    let b: [u8] = s
+    let k = from
+    while k < b.len {
+        if b[k] == c { return .Some(k) }
+        k += 1u64
+    }
+    .None
+}
+
+fn peek_is_word_scalar(c: u32) -> bool {
+    (c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32)
+        || c >= 128u32 || c == 39u32 || c == 45u32 || c == 0x2019u32
+}
+
+fn peek_is_alpha_scalar(c: u32) -> bool {
+    (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) || c >= 128u32
+}
+
+/// Pair the unescaped `$` / `$$` delimiters on the line and return the
+/// formula whose interior contains `col` (char offset).
+fn peek_math_span(line: str, col: u64) -> Option<(str, bool)> {
+    let chars: Vec<u32> = []
+    for ch: u32 in line.chars() { chars.push(ch) }
+    let n = chars.len()
+    let opens: Vec<u64> = []
+    let doubles: Vec<bool> = []
+    let i = 0u64
+    while i < n {
+        let c = chars[i]
+        if c == 92u32 {
+            i += 2u64
+            continue
+        }
+        if c == 36u32 {
+            let is_double = i + 1u64 < n && chars[i + 1u64] == 36u32
+            opens.push(i)
+            doubles.push(is_double)
+            i += if is_double { 2u64 } else { 1u64 }
+            continue
+        }
+        i += 1u64
+    }
+    let k = 0u64
+    while k + 1u64 < opens.len() {
+        if doubles[k] == doubles[k + 1u64] {
+            let open = opens[k]
+            let close = opens[k + 1u64]
+            let d = doubles[k]
+            let inner_start = open + if d { 2u64 } else { 1u64 }
+            if col >= inner_start && col <= close {
+                let formula = peek_slice_chars(line, inner_start, close)
+                if !formula.trim().is_empty() {
+                    return .Some((formula, d))
+                }
+            }
+        }
+        k += 1u64
+    }
+    .None
+}
+
+/// Expand `col` (char offset) to the word around it: alphanumerics plus
+/// internal apostrophes/hyphens/right single quote.
+pub fn peek_word_at(line: str, col: u64) -> Option<str> {
+    let chars: Vec<u32> = []
+    for ch: u32 in line.chars() { chars.push(ch) }
+    let n = chars.len()
+    if col > n { return .None }
+    let at = if col == n { n.saturating_sub(1u64) } else { col }
+    if n == 0u64 || !peek_is_word_scalar(chars[at]) { return .None }
+    let left = at
+    while left > 0u64 && peek_is_word_scalar(chars[left - 1u64]) { left -= 1u64 }
+    let right = at + 1u64
+    let end = right
+    while end < n && peek_is_word_scalar(chars[end]) { end += 1u64 }
+    // Trim leading/trailing apostrophes and hyphens from the word.
+    let lo = left
+    let hi = end
+    while lo < hi && (chars[lo] == 39u32 || chars[lo] == 45u32 || chars[lo] == 0x2019u32) {
+        lo += 1u64
+    }
+    while hi > lo && (chars[hi - 1u64] == 39u32 || chars[hi - 1u64] == 45u32
+                      || chars[hi - 1u64] == 0x2019u32) {
+        hi -= 1u64
+    }
+    if hi <= lo { return .None }
+    let has_alpha = false
+    let k = lo
+    while k < hi {
+        if peek_is_alpha_scalar(chars[k]) { has_alpha = true }
+        k += 1u64
+    }
+    if !has_alpha { return .None }
+    .Some(peek_slice_chars(line, lo, hi))
+}
+
+fn peek_match_image(line: str, col: u64) -> Option<str> {
+    let b: [u8] = line
+    let n = b.len
+    let i = 0u64
+    while i + 3u64 < n {
+        if b[i] == 33u8 && b[i + 1u64] == 91u8 {
+            match peek_find_byte(line, i + 2u64, 93u8) {
+                .Some(rb) => {
+                    if rb + 1u64 < n && b[rb + 1u64] == 40u8 {
+                        let pstart = rb + 2u64
+                        let bad = false
+                        let j = pstart
+                        let rp = 0u64
+                        let found = false
+                        while j < n && !found {
+                            if b[j] == 41u8 {
+                                rp = j
+                                found = true
+                            } else if b[j] == 32u8 || b[j] == 9u8 {
+                                bad = true
+                                j = n
+                            } else {
+                                j += 1u64
+                            }
+                        }
+                        if found && !bad {
+                            let end = rp + 1u64
+                            let cs = peek_byte_to_char(line, i)
+                            let ce = peek_byte_to_char(line, end)
+                            if col >= cs && col < ce {
+                                return .Some(line[pstart..rp].clone())
+                            }
+                            i = end
+                            continue
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn peek_match_link(line: str, col: u64) -> Option<str> {
+    let b: [u8] = line
+    let n = b.len
+    let i = 0u64
+    while i + 3u64 < n {
+        if b[i] == 91u8 && (i == 0u64 || b[i - 1u64] != 33u8) {
+            match peek_find_byte(line, i + 1u64, 93u8) {
+                .Some(rb) => {
+                    if rb + 1u64 < n && b[rb + 1u64] == 40u8 {
+                        let pstart = rb + 2u64
+                        let bad = false
+                        let j = pstart
+                        let rp = 0u64
+                        let found = false
+                        while j < n && !found {
+                            if b[j] == 41u8 {
+                                rp = j
+                                found = true
+                            } else if b[j] == 32u8 || b[j] == 9u8 {
+                                bad = true
+                                j = n
+                            } else {
+                                j += 1u64
+                            }
+                        }
+                        if found && !bad {
+                            let end = rp + 1u64
+                            let cs = peek_byte_to_char(line, i)
+                            let ce = peek_byte_to_char(line, end)
+                            if col >= cs && col < ce {
+                                return .Some(line[pstart..rp].clone())
+                            }
+                            i = end
+                            continue
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn peek_match_autolink(line: str, col: u64) -> Option<str> {
+    let b: [u8] = line
+    let n = b.len
+    let i = 0u64
+    while i + 2u64 < n {
+        if b[i] == 60u8 {
+            match peek_find_byte(line, i + 1u64, 62u8) {
+                .Some(gt) => {
+                    let inner = line[i + 1u64..gt]
+                    if inner.len() > 0u64 && !inner.contains(" ") && !inner.contains("<") {
+                        let cs = peek_byte_to_char(line, i)
+                        let ce = peek_byte_to_char(line, gt + 1u64)
+                        if col >= cs && col < ce {
+                            return .Some(inner.clone())
+                        }
+                    }
+                    i = gt + 1u64
+                    continue
+                }
+                .None => {}
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn peek_match_footnote(line: str, col: u64) -> Option<str> {
+    let b: [u8] = line
+    let n = b.len
+    let i = 0u64
+    while i + 3u64 < n {
+        if b[i] == 91u8 && b[i + 1u64] == 94u8 {
+            let j = i + 2u64
+            let bad = false
+            let found = false
+            let rb = 0u64
+            while j < n && !found {
+                if b[j] == 93u8 {
+                    rb = j
+                    found = true
+                } else if b[j] == 32u8 || b[j] == 9u8 {
+                    bad = true
+                    j = n
+                } else {
+                    j += 1u64
+                }
+            }
+            if found && !bad && rb > i + 2u64 {
+                let cs = peek_byte_to_char(line, i)
+                let ce = peek_byte_to_char(line, rb + 1u64)
+                if col >= cs && col < ce {
+                    return .Some(line[i + 2u64..rb].clone())
+                }
+                i = rb + 1u64
+                continue
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// What is under column `col` (char offset) on `line`, in priority order:
+/// math, image, link/autolink, footnote, word.
+pub fn detect_peek(line: str, col: u64) -> Option<PeekTarget> {
+    match peek_math_span(line, col) {
+        .Some((formula, display)) => return .Some(.Math { formula, display }),
+        .None => {}
+    }
+    match peek_match_image(line, col) {
+        .Some(path) => return .Some(.Image { path }),
+        .None => {}
+    }
+    match peek_match_link(line, col) {
+        .Some(url) => return .Some(.Link { url }),
+        .None => {}
+    }
+    match peek_match_autolink(line, col) {
+        .Some(url) => return .Some(.Link { url }),
+        .None => {}
+    }
+    match peek_match_footnote(line, col) {
+        .Some(id) => return .Some(.Footnote { id }),
+        .None => {}
+    }
+    match peek_word_at(line, col) {
+        .Some(word) => .Some(.Word { word }),
+        .None => .None,
+    }
+}
+
+/// The definition text of footnote `id`: remainder of the `[^id]: …` line
+/// plus following non-blank continuation lines de-indented for display.
+pub fn footnote_definition(text: str, id: str) -> Option<str> {
+    let marker = "[^${id}]:"
+    let lines = text.split("\n")
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i]
+        if line.starts_with(marker) {
+            let out = line[marker.len()..].trim().clone()
+            let j = i + 1u64
+            let done = false
+            while j < lines.len() && !done {
+                let cont = lines[j]
+                if cont.trim().is_empty() {
+                    done = true
+                } else {
+                    out.push(" ")
+                    out.push(cont.trim_start())
+                    j += 1u64
+                }
+            }
+            return .Some(out)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+// ---- DICT protocol parsing (RFC 2229 / WordNet) ---------------------------
+
+pub struct DictDef {
+    pub word_class: str = ""
+    pub senses: Vec<str> = []
+}
+
+/// Keep only headword characters (letters, hyphen, apostrophe).
+pub fn sanitize_dict_word(word: str) -> Option<str> {
+    let out: Vec<u8> = []
+    for ch: u32 in word.chars() {
+        if (ch >= 65u32 && ch <= 90u32) || (ch >= 97u32 && ch <= 122u32)
+            || ch >= 128u32 || ch == 45u32 || ch == 39u32 {
+            out.push_scalar(ch)
+        }
+    }
+    if out.is_empty() || out.len() > 64u64 { return .None }
+    try { .Some(std.text.from_utf8(out)?) } catch { std.Malformed { .. } => .None }
+}
+
+fn peek_expand_class(marker: str) -> str {
+    if marker == "n" { "noun" }
+    else if marker == "v" { "verb" }
+    else if marker == "adj" { "adjective" }
+    else { "adverb" }
+}
+
+/// Parse `n 1: text` / `v 2: text` / `adj 1: text` / `adv 1: text`.
+fn peek_parse_class_line(line: str) -> Option<(str, str)> {
+    let sp = try { line.find(" ")? } catch { std.NotFound { .. } => { return .None } }
+    let class = line[0u64..sp].clone()
+    if class != "n" && class != "v" && class != "adj" && class != "adv" { return .None }
+    let rest = line[sp + 1u64..]
+    let colon = try { rest.find(":")? } catch { std.NotFound { .. } => { return .None } }
+    .Some((class, rest[colon + 1u64..].trim().clone()))
+}
+
+fn peek_is_sense_continuation(line: str) -> Option<str> {
+    let colon = try { line.find(":")? } catch { std.NotFound { .. } => { return .None } }
+    let num = line[0u64..colon].trim()
+    if num.is_empty() { return .None }
+    for ch in num.chars() {
+        if ch < 48u32 || ch > 57u32 { return .None }
+    }
+    .Some(line[colon + 1u64..].trim().clone())
+}
+
+fn peek_parse_wordnet_body(body: str) -> Vec<DictDef> {
+    let defs: Vec<DictDef> = []
+    let in_senses = false
+    for raw in body.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("From WordNet") { continue }
+        match peek_parse_class_line(line.clone()) {
+            .Some((class, rest)) => {
+                let senses: Vec<str> = []
+                senses.push(rest)
+                defs.push(DictDef { word_class: peek_expand_class(class), senses })
+                in_senses = true
+            }
+            .None => {
+                if in_senses && defs.len() > 0u64 {
+                    match peek_is_sense_continuation(line.clone()) {
+                        .Some(rest) => {
+                            defs[defs.len() - 1u64].senses.push(rest)
+                        }
+                        .None => {
+                            let di = defs.len() - 1u64
+                            let si = defs[di].senses.len() - 1u64
+                            let prev = defs[di].senses[si].clone()
+                            defs[di].senses[si] = "${prev} ${line}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+    defs
+}
+
+/// Parse the concatenated DICT `151` blocks of a WordNet response into
+/// word-class sections with numbered senses.
+pub fn parse_dict_response(raw: str) -> Vec<DictDef> {
+    let defs: Vec<DictDef> = []
+    // Split into per-definition bodies on "151" lines.
+    let bodies: Vec<str> = []
+    let current = ""
+    for line in raw.split("\n") {
+        if line.starts_with("151") {
+            if !current.is_empty() {
+                bodies.push(current.clone())
+                current = ""
+            }
+        } else {
+            current.push(line)
+            current.push("\n")
+        }
+    }
+    if !current.is_empty() { bodies.push(current) }
+    for body in bodies {
+        for d in peek_parse_wordnet_body(body) { defs.push(d.clone()) }
+    }
+    defs
+}
+
+/// Render parsed definitions as the popover body text.
+pub fn format_definitions(defs: Vec<DictDef>) -> str {
+    let body = ""
+    for d in defs {
+        if !d.word_class.is_empty() {
+            body.push(d.word_class)
+            body.push("\n")
+        }
+        let i = 0u64
+        while i < d.senses.len() {
+            body.push("${i + 1u64}. ")
+            body.push(d.senses[i])
+            body.push("\n")
+            i += 1u64
+        }
+        body.push("\n")
+    }
+    body.trim().clone()
+}
+
+// ---- Tests ---------------------------------------------------------------
+
+fn peek_col_of(line: str, needle: str) -> u64 {
+    let start = try { line.find(needle)? } catch { std.NotFound { .. } => { return 0u64 } }
+    peek_byte_to_char(line, start + needle.len() / 2u64)
+}
+
+test "peek_math_inline_and_display" {
+    let line = r"text $e=mc^2$ more"
+    assert detect_peek(line, peek_col_of(line, "e=mc")) == .Some(PeekTarget.Math { formula: "e=mc^2", display: false })
+    let line2 = r"$$\int x\,dx$$"
+    assert detect_peek(line2, peek_col_of(line2, "int")) == .Some(PeekTarget.Math { formula: "\\int x\\,dx", display: true })
+}
+
+test "peek_escaped_dollars_not_math" {
+    let line = r"cost \$5 and \$6"
+    let t = detect_peek(line, peek_col_of(line, "5 and"))
+    match t {
+        .Some(.Math { .. }) => assert false
+        _ => {}
+    }
+}
+
+test "peek_image_beats_link" {
+    let line = "![alt](img.png)"
+    assert detect_peek(line, peek_col_of(line, "img.png")) == .Some(PeekTarget.Image { path: "img.png" })
+    assert detect_peek(line, peek_col_of(line, "alt")) == .Some(PeekTarget.Image { path: "img.png" })
+}
+
+test "peek_link_and_autolink" {
+    let line = "see [example](https://x.org) or <https://y.org>"
+    assert detect_peek(line, peek_col_of(line, "https://x.org")) == .Some(PeekTarget.Link { url: "https://x.org" })
+    assert detect_peek(line, peek_col_of(line, "https://y.org")) == .Some(PeekTarget.Link { url: "https://y.org" })
+}
+
+test "peek_footnote_detected" {
+    let line = "see note[^1] here"
+    assert detect_peek(line, peek_col_of(line, "1]")) == .Some(PeekTarget.Footnote { id: "1" })
+}
+
+test "peek_word_fallback" {
+    let line = "plain text"
+    assert detect_peek(line, peek_col_of(line, "text")) == .Some(PeekTarget.Word { word: "text" })
+    assert detect_peek("plain   text", 6u64) == .None
+}
+
+test "peek_word_detection_multi_byte_line" {
+    assert peek_word_at("héllo wörld", 8u64) == .Some("wörld")
+}
+
+test "peek_footnote_definitions" {
+    let text = "para[^1]\n\n[^1]: The note text\n    continued here\n\nmore"
+    assert footnote_definition(text, "1") == .Some("The note text continued here")
+    assert footnote_definition(text, "2") == .None
+}
+
+test "peek_dict_parsing" {
+    let raw = "151 \"test\" wn \"WordNet (r) 3.0 (2006)\"\nFrom WordNet (r) 3.0 (2006) [wn]:\n\ntest\n   n 1: the act of subjecting to an experimental test\n   2: a standardized procedure\n   v 1: put to the test\n151 \"test\" wn \"WordNet (r) 3.0 (2006)\"\nFrom WordNet (r) 3.0 (2006) [wn]:\n\ntest\n   adj 1: requiring effort\n"
+    let defs = parse_dict_response(raw)
+    assert defs.len() == 3u64
+    assert defs[0u64].word_class == "noun"
+    assert defs[0u64].senses.len() == 2u64
+    assert defs[0u64].senses[0u64] == "the act of subjecting to an experimental test"
+    assert defs[1u64].word_class == "verb"
+    assert defs[2u64].word_class == "adjective"
+    assert sanitize_dict_word("!!!") == .None
+    assert sanitize_dict_word("he-llo's") == .Some("he-llo's")
+    let body = format_definitions(defs)
+    assert body.contains("noun")
+    assert body.contains("1. the act")
+}
