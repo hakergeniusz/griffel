@@ -70,6 +70,19 @@ pub fn Statistic.label(s: Statistic, st: Stats) -> str needs { std.sys.Env } {
     "${Statistic.value(s, st)} ${Statistic.display_name(s)}"
 }
 
+/// Display label for the bottom-bar statistics button: the chosen default
+/// statistic, or "X of Y <Name>" while a selection is active.
+pub fn stat_label_for(id: str, total: Stats, selected: Option<Stats>) -> str needs { std.sys.Env } {
+    let st = match Statistic.parse_name(id) {
+        .Some(v) => v,
+        .None => Statistic.Words,
+    }
+    match selected {
+        .Some(sel) => "${Statistic.value(st, sel)} of ${Statistic.value(st, total)} ${Statistic.display_name(st)}",
+        .None => Statistic.label(st, total),
+    }
+}
+
 pub fn read_time(words: u64) -> str {
     let secs = words * 60u64 / 200u64
     let h = secs / 3600u64

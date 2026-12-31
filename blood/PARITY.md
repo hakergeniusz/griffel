@@ -259,3 +259,105 @@ and column math), `recents.blood` (markdown filtering, de-dup, search), and
 - Appearance: color-scheme selector (light/sepia/dark/system) and sepia theme
   are not wired; editor tags keep fixed light colors.
 - Peek popover (`Ctrl+click` markdown construct preview) is not ported.
+
+## Window/document lifecycle pass (third)
+
+Closes the multi-window, auto-hide bars, statistics popover and per-window
+snapshot gaps from the previous notes.
+
+- **Real multi-window routing** (`main.blood`, `shim.blood`, `shim/griffel_shim.c`):
+  every window is an independent `(Handles, AppState)` entry with a stable
+  window context id. Shim events carry the owning context (derived from the
+  widget tree / buffer / aux dialog / file monitor) in the event payload and
+  Blood routes them to that window only. `Ctrl+N`, the headerbar New button
+  and the desktop activation path open a new window (`create_window` +
+  `add_window`); remote second launches forward files through
+  `GApplication` `HANDLES_OPEN` and open a new window for `--new-window`/plain
+  activation. `--new-window`/`-w` is accepted on cold startup; CLI file
+  arguments and open-dialog/recents paths use application-level routing
+  (focus an existing window showing the file, else reuse an empty unmodified
+  window, else open a new window).
+- **Per-window state/lifecycle**: each window has its own document, dirty
+  state, preview, search bar, modes, dialogs, file monitor (`GFileMonitor`
+  table keyed by window context), snapshot id and geometry tracking.
+  `Ctrl+W` closes only the focused window through its own unsaved guard;
+  `Ctrl+Q` runs every window through its close guard and exits when all close.
+  Window geometry/maximized/fullscreen are persisted per window on change and
+  force-written on close, merging the shared preference file so one window's
+  write does not clobber another's settings. Shared preference changes
+  (scheme, spellcheck, sync-scroll, input format, security, large text, column
+  width, auto-hide, default statistic) broadcast to all open windows.
+- **Recovery snapshots**: each window owns a unique `snap-...` id; save,
+  open-replacement, new-document reset, tutorial open, and window close delete
+  only that window's snapshot. Startup restores every pending snapshot (newest
+  first) into the empty initial window and new windows when more exist, unless
+  "List at startup" is enabled. Opening a snapshot from the review dialog
+  replaces the window's old snapshot cleanly.
+- **Auto-hide bars** (`13-autohide.md`): headerbar and bottom clusters are
+  wrapped in 450 ms crossfade revealers; typing hides them when the
+  `autohide-headerbar` preference is on, the window is wide (>= 500 px), and
+  no search bar / file-changed infobar / recovery banner is visible. They
+  reveal on pointer motion near the top edge, editor focus loss, save start,
+  search/file-changed/recovery visibility, and fullscreen exit. The bottom
+  clusters float in a `GtkOverlay` as separate toolbar-left and stats-right
+  pieces so the empty middle area is click-through. The Preferences dialog now
+  exposes the auto-hide switch (and `Ctrl+,` opens Preferences per
+  `04-keyboard-shortcuts.md`, with Recoveries available from the header button
+  and File menu).
+- **Statistics popover** (`05-statistics.md`): the bottom-right button shows
+  the selected default statistic (`characters`/`words`/`tokens`/`sentences`/
+  `paragraphs`/`read_time`), switches to `X of Y <Name>` while a selection is
+  active, and opens an upward popover listing all six statistics. Choosing one
+  persists `default-statistic` and broadcasts the new label/marker to all
+  windows; the old Stats toast is removed (the main-menu Statistics entry
+  opens the same popover). The statistics label updates on edits and cursor /
+  selection changes.
+- **Preferences**: added persisted `autohide-headerbar` (default true) and
+  `default-statistic` (default `words`) keys with validation/serialization and
+  tests.
+
+### Verification (third pass)
+
+- `blood check`: ok.
+- `blood lint`: only pre-existing advice/warnings plus one advice-level
+  `bool_param_flag` on the pure auto-hide predicate; no errors.
+- `blood test --release`: **72/72 pass** (new assertions cover the
+  auto-hide and default-statistic preference keys plus the pure auto-hide
+  predicate alongside the existing suite).
+- `blood build griffel.main --release`: ok.
+- Xvfb + private HOME / `GDK_BACKEND=x11` (`WAYLAND_DISPLAY` and
+  `WAYLAND_SOCKET` unset) smoke runs with `G_DEBUG=fatal-criticals` and
+  `GRIFFEL_DISABLE_SPELLCHECK=1`:
+  - Two CLI files routed into two independent windows; typing in each dirtied
+    only its own title; after ~6.5 s both windows had distinct snapshots;
+    saving window A removed A's snapshot, closing A cleanly left B alive;
+    closing dirty B through the unsaved dialog's Discard removed B's snapshot
+    and exited the app.
+  - Remote `griffel second.md` forwarded through `GApplication` into a second
+    window (no stray empty window); remote `--new-window` opened one `New File`
+    window; clean `Ctrl+Q` closed all three windows and exited.
+  - Fresh state with two named snapshots opened two windows (`alpha.md` and
+    `beta.md`, both dirty with recovery banners); closing each via Discard
+    deleted only its snapshot and exited after the last window.
+  - Auto-hide screenshot: header and bottom bars hidden after typing, both
+    revealed after pointer move to the top edge; with
+    `autohide-headerbar=false` the bars stayed visible while typing.
+  - Stats popover screenshot showed the six choices with the current selection
+    marked; choosing Read Time wrote `default-statistic=read_time` and changed
+    the button label to `0:00:00 Read Time`; selecting all text showed
+    `5 of 5 Words`.
+  - Preferences window (`Ctrl+,`) showed the Auto-hide header and bottom bars
+    switch; resized window saved/restored `window-width`/`window-height` in
+    `settings.conf`.
+
+### Remaining gaps (bounded, not claimed in this pass)
+
+- Bottom toolbar expand/collapse toggle (section 3 of `13-autohide.md`) and
+  the narrow-layout abbreviated statistics label are not implemented; the
+  formatting toolbar row remains expanded whenever the bars are visible.
+- Geometry is stored in the existing shared settings keys (last changed
+  window wins, merged safely); per-window layouts beyond the restored
+  width/height/maximized/fullscreen defaults are not stored separately.
+- Earlier listed gaps outside this pass (spell personal dictionary, preview
+  crossfade/spinner line-accurate sync, rich-text drag-and-drop, Peek) remain
+  as noted above.

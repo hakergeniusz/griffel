@@ -74,6 +74,8 @@ typedef struct _GtkTextMark GtkTextMark;
 typedef struct _GtkTextView GtkTextView;
 typedef struct _GtkEventController GtkEventController;
 typedef struct _GtkEventControllerKey GtkEventControllerKey;
+typedef struct _GtkEventControllerMotion GtkEventControllerMotion;
+typedef struct _GtkEventControllerFocus GtkEventControllerFocus;
 typedef struct _GMenu GMenu;
 typedef struct _GMenuItem GMenuItem;
 typedef struct _GMenuModel GMenuModel;
@@ -131,6 +133,7 @@ extern int g_application_get_is_remote(gpointer app);
 extern void g_application_hold(gpointer app);
 extern void g_application_release(gpointer app);
 extern void g_application_activate(gpointer app);
+extern void g_application_open(gpointer app, GFile **files, int n_files, const char *hint);
 extern void g_object_unref(gpointer obj);
 extern gpointer g_object_ref(gpointer obj);
 extern void g_object_set(gpointer obj, const char *name, ...);
@@ -338,6 +341,15 @@ extern int gtk_text_tag_table_get_size(GtkTextTagTable *table);
 extern void gtk_text_tag_set_priority(GtkTextTag *tag, int priority);
 extern GtkTextBuffer *gtk_text_view_get_buffer(GtkTextView *text_view);
 extern GtkEventController *gtk_event_controller_key_new(void);
+extern GtkEventController *gtk_event_controller_motion_new(void);
+extern GtkEventController *gtk_event_controller_focus_new(void);
+extern GtkWidget *gtk_event_controller_get_widget(GtkEventController *controller);
+extern GtkWidget *gtk_widget_get_root(GtkWidget *widget);
+extern GtkWidget *gtk_overlay_new(void);
+extern void gtk_overlay_set_child(GtkWidget *overlay, GtkWidget *child);
+extern void gtk_overlay_add_overlay(GtkWidget *overlay, GtkWidget *child);
+extern void gtk_overlay_set_measure_overlay(GtkWidget *overlay, GtkWidget *child, gboolean measure);
+extern void gtk_menu_button_popup(GtkWidget *menu_button);
 extern void gtk_widget_add_controller(GtkWidget *widget, GtkEventController *controller);
 extern void gtk_event_controller_set_propagation_phase(GtkEventController *controller, int phase);
 extern void g_object_set_data(gpointer obj, const char *key, gpointer data);
@@ -433,6 +445,9 @@ enum {
     GR_SLOT_SEARCH_ACTIVATE = 22u,
     GR_SLOT_SPELL_LANG = 52u,
     GR_SLOT_RECOVERY_DIALOG_CLOSE = 53u,
+    GR_SLOT_APP_OPEN = 54u,
+    GR_SLOT_HOVER_TOP = 65u,
+    GR_SLOT_EDITOR_LEAVE = 66u,
 };
 
 /* GFileMonitorEvent values (gio/gioenums.h), repeated for the headerless shim. */
@@ -471,26 +486,50 @@ static size_t gr_copy_out(const char *s, uint8_t *out, size_t cap) {
     return n;
 }
 
+/* Events carry the owning window context in RawEvent.b (Blood routes per
+   window); keyval is no longer needed there because Blood handles keys by
+   action code and UTF-8 text. */
+static void gr_emit_ctx(uint64_t ctx, uint32_t kind, uint32_t slot, int64_t a, int64_t b,
+                        const char *text) {
+    blood_gobj_push_event(kind, slot, a, (int64_t)ctx, text, text ? strlen(text) : 0u);
+}
+
 static void gr_emit(uint32_t kind, uint32_t slot, int64_t a, int64_t b, const char *text) {
     blood_gobj_push_event(kind, slot, a, b, text, text ? strlen(text) : 0u);
+}
+
+/* Every widget belongs to the toplevel window / auxiliary dialog that carries
+   its window context id; callbacks derive the context from the widget tree. */
+static uint64_t gr_ctx_of_widget(GtkWidget *widget) {
+    if (!widget) return 0u;
+    GtkWidget *p = widget;
+    while (p) {
+        uint64_t ctx = (uint64_t)(uintptr_t)g_object_get_data((gpointer)p, "gr-ctx");
+        if (ctx) return ctx;
+        p = gtk_widget_get_parent(p);
+    }
+    return 0u;
+}
+
+static uint64_t gr_ctx_of_object(gpointer obj) {
+    return obj ? (uint64_t)(uintptr_t)g_object_get_data(obj, "gr-ctx") : 0u;
 }
 
 static void gr_action_cb(GtkWidget *widget, gpointer data) {
     (void)data;
     const char *action = (const char *)g_object_get_data((gpointer)widget, "gr-action");
-    gr_emit(GR_EV_CLICKED, GR_SLOT_ACTION, 0, 0, action);
+    gr_emit_ctx(gr_ctx_of_widget(widget), GR_EV_CLICKED, GR_SLOT_ACTION, 0, 0, action);
 }
 
 static void gr_slot_click_cb(GtkWidget *widget, gpointer data) {
-    (void)widget;
-    gr_emit(GR_EV_CLICKED, (uint32_t)(uintptr_t)data, 0, 0, NULL);
+    gr_emit_ctx(gr_ctx_of_widget(widget), GR_EV_CLICKED, (uint32_t)(uintptr_t)data, 0, 0, NULL);
 }
 
 static void gr_toggle_cb(GtkWidget *widget, gpointer data) {
     (void)data;
     const char *action = (const char *)g_object_get_data((gpointer)widget, "gr-action");
     int32_t active = gtk_toggle_button_get_active(widget) ? 1 : 0;
-    gr_emit(GR_EV_TOGGLED, GR_SLOT_ACTION, active, 0, action);
+    gr_emit_ctx(gr_ctx_of_widget(widget), GR_EV_TOGGLED, GR_SLOT_ACTION, active, 0, action);
 }
 
 static void gr_app_activate_cb(GtkApplication *app, gpointer data) {
@@ -498,15 +537,43 @@ static void gr_app_activate_cb(GtkApplication *app, gpointer data) {
     gr_emit(GR_EV_APP_ACTIVATE, GR_SLOT_APP_ACTIVATE, 0, 0, NULL);
 }
 
+/* Files forwarded from a secondary instance (or desktop open) arrive on the
+   primary instance's GApplication "open" signal. Pack them newline-separated
+   into one context-less event; Blood routes each path per window. */
+static void gr_app_open_cb(gpointer app, gpointer files_ptr, int n_files,
+                           const char *hint, gpointer data) {
+    (void)app; (void)hint; (void)data;
+    GFile **files = (GFile **)files_ptr;
+    if (!files || n_files <= 0) return;
+    char joined[32768];
+    size_t used = 0;
+    joined[0] = 0;
+    for (int i = 0; i < n_files; i++) {
+        if (!files[i]) continue;
+        char *path = g_file_get_path(files[i]);
+        if (!path) continue;
+        size_t len = strlen(path);
+        if (used + len + 2 < sizeof(joined)) {
+            if (used > 0) { joined[used++] = '\n'; joined[used] = 0; }
+            memcpy(joined + used, path, len);
+            used += len;
+            joined[used] = 0;
+        }
+        g_free(path);
+    }
+    if (joined[0]) gr_emit_ctx(0u, GR_EV_FILE_CHOSEN, GR_SLOT_APP_OPEN, 1, 0, joined);
+}
+
 static gboolean gr_win_close_cb(GtkWidget *win, gpointer data) {
     uint32_t slot = data ? (uint32_t)(uintptr_t)data : GR_SLOT_WIN_CLOSE;
+    uint64_t ctx = gr_ctx_of_object((gpointer)win);
     if (slot == GR_SLOT_WIN_CLOSE) {
         if (g_object_get_data((gpointer)win, "gr-allow-close")) return 0;
         /* Let Blood run the unsaved-changes guard before closing. */
-        gr_emit(GR_EV_CLOSE_REQUEST, slot, 0, 0, NULL);
+        gr_emit_ctx(ctx, GR_EV_CLOSE_REQUEST, slot, 0, 0, NULL);
         return 1;
     }
-    gr_emit(GR_EV_CLOSE_REQUEST, slot, 0, 0, NULL);
+    gr_emit_ctx(ctx, GR_EV_CLOSE_REQUEST, slot, 0, 0, NULL);
     return 0;
 }
 
@@ -523,27 +590,30 @@ static gboolean gr_aux_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
 }
 
 static void gr_buffer_changed_cb(GtkTextBuffer *buf, gpointer data) {
-    (void)buf; (void)data;
-    gr_emit(GR_EV_TEXT_CHANGED, GR_SLOT_BUFFER, 0, 0, NULL);
+    (void)data;
+    gr_emit_ctx(gr_ctx_of_object((gpointer)buf), GR_EV_TEXT_CHANGED, GR_SLOT_BUFFER, 0, 0, NULL);
 }
 
 static void gr_buffer_cursor_cb(GtkTextBuffer *buf, gpointer data) {
-    (void)buf; (void)data;
-    gr_emit(GR_EV_VALUE_CHANGED, GR_SLOT_CURSOR, 0, 0, NULL);
+    (void)data;
+    gr_emit_ctx(gr_ctx_of_object((gpointer)buf), GR_EV_VALUE_CHANGED, GR_SLOT_CURSOR, 0, 0, NULL);
 }
 
 static void gr_entry_changed_cb(GtkWidget *entry, gpointer data) {
     uint32_t slot = (uint32_t)(uintptr_t)data;
-    gr_emit(GR_EV_VALUE_CHANGED, slot, 0, 0, gtk_editable_get_text(entry));
+    gr_emit_ctx(gr_ctx_of_widget(entry), GR_EV_VALUE_CHANGED, slot, 0, 0,
+                gtk_editable_get_text(entry));
 }
 
 static void gr_entry_activate_cb(GtkWidget *entry, gpointer data) {
     uint32_t slot = (uint32_t)(uintptr_t)data;
-    gr_emit(GR_EV_CLICKED, slot, 0, 0, gtk_editable_get_text(entry));
+    gr_emit_ctx(gr_ctx_of_widget(entry), GR_EV_CLICKED, slot, 0, 0,
+                gtk_editable_get_text(entry));
 }
 
 static void gr_file_cb(gpointer source, gpointer result, gpointer data) {
     uint32_t slot = (uint32_t)(uintptr_t)data;
+    uint64_t ctx = gr_ctx_of_object(source);
     GFile *file = NULL;
     GError *err = NULL;
     if (slot == GR_SLOT_FILE_OPEN || slot == GR_SLOT_FILE_IMAGE) {
@@ -553,7 +623,7 @@ static void gr_file_cb(gpointer source, gpointer result, gpointer data) {
     }
     if (err) g_error_free(err);
     char *path = file ? g_file_get_path(file) : NULL;
-    gr_emit(GR_EV_FILE_CHOSEN, slot, file ? 1 : 0, 0, path);
+    gr_emit_ctx(ctx, GR_EV_FILE_CHOSEN, slot, file ? 1 : 0, 0, path);
     if (path) g_free(path);
     if (file) g_object_unref(file);
     g_object_unref(source);
@@ -577,10 +647,13 @@ uint64_t gr_app_new(const uint8_t *id_ptr, size_t id_len) {
        without it add_item() warns and does not persist the entry. */
     g_set_application_name("Griffel");
     char *id = gr_str(id_ptr, id_len);
-    gpointer app = adw_application_new(id ? id : "io.github.hakergeniusz.Griffel-blood", 0);
+    /* G_APPLICATION_HANDLES_OPEN (4): remote instances forward files to the
+       primary instance's "open" signal instead of dropping them. */
+    gpointer app = adw_application_new(id ? id : "io.github.hakergeniusz.Griffel-blood", 4);
     free(id);
     if (!app) return 0u;
     g_signal_connect_data(app, "activate", (GCallback)gr_app_activate_cb, NULL, NULL, 0);
+    g_signal_connect_data(app, "open", (GCallback)gr_app_open_cb, NULL, NULL, 0);
     GError *err = NULL;
     if (!g_application_register(app, NULL, &err)) {
         if (err) g_error_free(err);
@@ -603,6 +676,43 @@ void gr_app_release(uint64_t app) {
     if (app) g_application_release((gpointer)(uintptr_t)app);
 }
 
+void gr_app_open(uint64_t app, const uint8_t *paths, size_t n) {
+    if (!app || !paths || n == 0u) return;
+    char *joined = gr_str(paths, n);
+    if (!joined) return;
+    GFile *files[64];
+    int count = 0;
+    char *save = joined;
+    while (save && *save && count < 64) {
+        char *nl = strchr(save, '\n');
+        if (nl) *nl = 0;
+        if (*save) {
+            GFile *f = g_file_new_for_path(save);
+            if (f) files[count++] = f;
+        }
+        if (!nl) break;
+        save = nl + 1;
+    }
+    if (count > 0) g_application_open((gpointer)(uintptr_t)app, files, count, NULL);
+    for (int i = 0; i < count; i++) g_object_unref(files[i]);
+    free(joined);
+}
+
+static gboolean gr_hover_motion_cb(GtkEventControllerMotion *ctrl, double x, double y,
+                                   gpointer data) {
+    (void)x; (void)data;
+    if (y <= 56.0) {
+        static int64_t last_ms = 0;
+        int64_t now = g_get_monotonic_time() / 1000;
+        if (now - last_ms >= 80) {
+            last_ms = now;
+            GtkWidget *w = gtk_event_controller_get_widget((GtkEventController *)ctrl);
+            gr_emit_ctx(gr_ctx_of_widget(w), GR_EV_VALUE_CHANGED, GR_SLOT_HOVER_TOP, 0, 0, NULL);
+        }
+    }
+    return 0;
+}
+
 uint64_t gr_window_new(uint64_t app) {
     if (!app) return 0u;
     GtkWidget *win = gtk_application_window_new((GtkApplication *)(uintptr_t)app);
@@ -614,7 +724,16 @@ uint64_t gr_window_new(uint64_t app) {
         gtk_event_controller_set_propagation_phase(kctrl, 1 /* GTK_PHASE_CAPTURE */);
         gtk_widget_add_controller(win, kctrl);
     }
+    GtkEventController *mctrl = gtk_event_controller_motion_new();
+    if (mctrl) {
+        g_signal_connect_data(mctrl, "motion", (GCallback)gr_hover_motion_cb, NULL, NULL, 0);
+        gtk_widget_add_controller(win, mctrl);
+    }
     return (uint64_t)(uintptr_t)win;
+}
+
+void gr_window_set_ctx(uint64_t win, uint64_t ctx) {
+    if (win) g_object_set_data((gpointer)(uintptr_t)win, "gr-ctx", (gpointer)(uintptr_t)ctx);
 }
 
 void gr_window_set_child(uint64_t win, uint64_t child) {
@@ -668,6 +787,10 @@ uint64_t gr_aux_window_new(uint64_t parent, const uint8_t *p, size_t n, int32_t 
                            uint32_t close_slot, int32_t modal) {
     GtkWidget *win = gtk_window_new();
     if (!win) return 0u;
+    if (parent) {
+        uint64_t pctx = gr_ctx_of_widget((GtkWidget *)(uintptr_t)parent);
+        if (pctx) g_object_set_data((gpointer)win, "gr-ctx", (gpointer)(uintptr_t)pctx);
+    }
     char *title = gr_str(p, n);
     gtk_window_set_title((GtkWindow *)(uintptr_t)win, title ? title : "");
     free(title);
@@ -879,6 +1002,26 @@ void gr_menu_button_set_label(uint64_t mb, const uint8_t *p, size_t n) {
 void gr_popover_popdown(uint64_t pop) {
     if (pop) gtk_popover_popdown((GtkWidget *)(uintptr_t)pop);
 }
+void gr_menu_button_popup(uint64_t mb) {
+    if (mb) gtk_menu_button_popup((GtkWidget *)(uintptr_t)mb);
+}
+uint64_t gr_overlay_new(void) {
+    return (uint64_t)(uintptr_t)gtk_overlay_new();
+}
+void gr_overlay_set_child(uint64_t ov, uint64_t child) {
+    if (ov) gtk_overlay_set_child((GtkWidget *)(uintptr_t)ov, (GtkWidget *)(uintptr_t)child);
+}
+void gr_overlay_add_overlay(uint64_t ov, uint64_t child) {
+    if (ov && child) {
+        gtk_overlay_add_overlay((GtkWidget *)(uintptr_t)ov, (GtkWidget *)(uintptr_t)child);
+    }
+}
+void gr_overlay_set_measure_overlay(uint64_t ov, uint64_t child, int32_t measure) {
+    if (ov && child) {
+        gtk_overlay_set_measure_overlay((GtkWidget *)(uintptr_t)ov,
+                                        (GtkWidget *)(uintptr_t)child, measure != 0);
+    }
+}
 uint64_t gr_stack_new(void) {
     return (uint64_t)(uintptr_t)gtk_stack_new();
 }
@@ -1074,7 +1217,7 @@ void gr_toast(uint64_t ov, const uint8_t *p, size_t n, uint32_t timeout_ms) {
 
 /* ---------------- Source editor ---------------- */
 
-static gboolean gr_emit_ctrl_shortcut(unsigned int keyval, unsigned int state) {
+static gboolean gr_emit_ctrl_shortcut(uint64_t ctx, unsigned int keyval, unsigned int state) {
     if ((state & 8u) != 0 || (state & 4u) == 0) return 0;
     unsigned int lower = keyval;
     if (lower >= 'A' && lower <= 'Z') lower += 32u;
@@ -1099,7 +1242,7 @@ static gboolean gr_emit_ctrl_shortcut(unsigned int keyval, unsigned int state) {
     else if (!shift && lower == ',') action = 60;
     else if (!shift && keyval >= '1' && keyval <= '6') action = 50 + (int64_t)(keyval - '1');
     if (action == 0) return 0;
-    gr_emit(GR_EV_PRESS, GR_SLOT_KEY, action, (int64_t)keyval, NULL);
+    gr_emit_ctx(ctx, GR_EV_PRESS, GR_SLOT_KEY, action, 0, NULL);
     return 1;
 }
 
@@ -1108,6 +1251,7 @@ static gboolean gr_view_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
     (void)ctrl; (void)keycode;
     GtkWidget *view = (GtkWidget *)(uintptr_t)data;
     if (!view) return 0;
+    uint64_t ctx = gr_ctx_of_widget(view);
     gboolean hemingway = g_object_get_data((gpointer)view, "gr-hemingway") != NULL;
     gboolean ctrl_down = (state & 4u) != 0;
     gboolean shift_down = (state & 1u) != 0;
@@ -1131,7 +1275,7 @@ static gboolean gr_view_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
             }
         }
         if (blocked) {
-            gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 1, (int64_t)keyval, NULL);
+            gr_emit_ctx(ctx, GR_EV_PRESS, GR_SLOT_KEY, 1, 0, NULL);
             return 1;
         }
     }
@@ -1143,19 +1287,19 @@ static gboolean gr_view_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
        in order (all printable keys are routed the same way so fast typing
        cannot reorder characters around an intercepted one). */
     if (keyval == 0xff0du || keyval == 0xff8du) {
-        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 21, (int64_t)keyval, NULL);
+        gr_emit_ctx(ctx, GR_EV_PRESS, GR_SLOT_KEY, 21, 0, NULL);
         return 1;
     }
     if (keyval == 0xff09u) {
-        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, shift_down ? 23 : 22, (int64_t)keyval, NULL);
+        gr_emit_ctx(ctx, GR_EV_PRESS, GR_SLOT_KEY, shift_down ? 23 : 22, 0, NULL);
         return 1;
     }
     if (keyval == 0xfe20u) {
-        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 23, (int64_t)keyval, NULL);
+        gr_emit_ctx(ctx, GR_EV_PRESS, GR_SLOT_KEY, 23, 0, NULL);
         return 1;
     }
     if (keyval == 0xff08u) {
-        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 24, (int64_t)keyval, NULL);
+        gr_emit_ctx(ctx, GR_EV_PRESS, GR_SLOT_KEY, 24, 0, NULL);
         return 1;
     }
     if (keyval >= 0x20u && keyval != 0x7fu && !(keyval >= 0x7fu && keyval < 0xa0u)
@@ -1166,7 +1310,7 @@ static gboolean gr_view_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
             memset(ubuf, 0, sizeof(ubuf));
             int n = g_unichar_to_utf8(uc, ubuf);
             if (n > 0) {
-                gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 20, (int64_t)keyval, ubuf);
+                gr_emit_ctx(ctx, GR_EV_PRESS, GR_SLOT_KEY, 20, 0, ubuf);
                 return 1;
             }
         }
@@ -1176,26 +1320,36 @@ static gboolean gr_view_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
 
 static gboolean gr_window_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
                                  unsigned int keycode, unsigned int state, gpointer data) {
-    (void)ctrl; (void)keycode; (void)data;
-    if (gr_emit_ctrl_shortcut(keyval, state)) return 1;
+    (void)keycode; (void)data;
+    GtkWidget *w = gtk_event_controller_get_widget((GtkEventController *)ctrl);
+    uint64_t ctx = gr_ctx_of_widget(w);
+    if (gr_emit_ctrl_shortcut(ctx, keyval, state)) return 1;
     if (keyval == 0xffc4u && (state & 7u) == 0u) {
-        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 18, (int64_t)keyval, NULL);
+        gr_emit_ctx(ctx, GR_EV_PRESS, GR_SLOT_KEY, 18, 0, NULL);
         return 1;
     }
     /* F8 toggles Code Mode (reference app.rs: F8). */
     if (keyval == 0xffc7u && (state & 7u) == 0u) {
-        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 29, (int64_t)keyval, NULL);
+        gr_emit_ctx(ctx, GR_EV_PRESS, GR_SLOT_KEY, 29, 0, NULL);
         return 1;
     }
     if (keyval == 0xffc8u && (state & 7u) == 0u) {
-        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 19, (int64_t)keyval, NULL);
+        gr_emit_ctx(ctx, GR_EV_PRESS, GR_SLOT_KEY, 19, 0, NULL);
         return 1;
     }
     if (keyval == 0xff1bu) {
-        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 2, (int64_t)keyval, NULL);
+        gr_emit_ctx(ctx, GR_EV_PRESS, GR_SLOT_KEY, 2, 0, NULL);
         return 0;
     }
     return 0;
+}
+
+static void gr_editor_focus_leave_cb(GtkEventControllerFocus *ctrl, gpointer data) {
+    (void)ctrl;
+    GtkWidget *view = (GtkWidget *)(uintptr_t)data;
+    if (view) {
+        gr_emit_ctx(gr_ctx_of_widget(view), GR_EV_VALUE_CHANGED, GR_SLOT_EDITOR_LEAVE, 0, 0, NULL);
+    }
 }
 
 static void gr_install_key_controller(GtkWidget *view) {
@@ -1261,8 +1415,18 @@ uint64_t gr_source_view_new(uint64_t buf) {
     gtk_text_view_set_pixels_above_lines(view, 4);
     gtk_text_view_set_pixels_below_lines(view, 4);
     gr_install_key_controller(view);
+    GtkEventController *fctrl = gtk_event_controller_focus_new();
+    if (fctrl) {
+        g_signal_connect_data(fctrl, "leave", (GCallback)gr_editor_focus_leave_cb,
+                              (gpointer)(uintptr_t)view, NULL, 0);
+        gtk_widget_add_controller(view, fctrl);
+    }
     gr_spell_install_view(view, (GtkTextBuffer *)(uintptr_t)buf);
     return (uint64_t)(uintptr_t)view;
+}
+
+void gr_buffer_set_ctx(uint64_t buf, uint64_t ctx) {
+    if (buf) g_object_set_data((gpointer)(uintptr_t)buf, "gr-ctx", (gpointer)(uintptr_t)ctx);
 }
 
 void gr_source_view_set_margins(uint64_t view, int32_t left, int32_t right,
@@ -1784,6 +1948,7 @@ uint64_t gr_spellcheck_attach(uint64_t buf, int32_t enabled) {
     }
     g_log_set_always_fatal(saved_fatal);
     if (!adapter) return 0u;
+    g_object_set_data((gpointer)adapter, "gr-ctx", g_object_get_data((gpointer)tb, "gr-ctx"));
     g_object_set_data_full((gpointer)tb, "gr-spell-adapter", adapter, gr_spell_adapter_destroy);
     return (uint64_t)(uintptr_t)adapter;
 }
@@ -1796,14 +1961,16 @@ static void gr_spell_lang_notify(gpointer obj, GParamSpec *ps, gpointer ud) {
     if (gr_spell_guard) return;
     const char *lang = gr_spell_api.adapter_get_language
         ? gr_spell_api.adapter_get_language(obj) : NULL;
-    gr_emit(GR_EV_VALUE_CHANGED, GR_SLOT_SPELL_LANG, 0, 0, lang ? lang : "");
+    gr_emit_ctx(gr_ctx_of_object(obj), GR_EV_VALUE_CHANGED, GR_SLOT_SPELL_LANG, 0, 0,
+                lang ? lang : "");
 }
 
 static void gr_spell_enabled_notify(gpointer obj, GParamSpec *ps, gpointer ud) {
     (void)ps; (void)ud;
     if (gr_spell_guard) return;
     int on = gr_spell_api.adapter_get_enabled ? gr_spell_api.adapter_get_enabled(obj) : 1;
-    gr_emit(GR_EV_TOGGLED, GR_SLOT_ACTION, on ? 1 : 0, 0, "toggle_spell");
+    gr_emit_ctx(gr_ctx_of_object(obj), GR_EV_TOGGLED, GR_SLOT_ACTION, on ? 1 : 0, 0,
+                "toggle_spell");
 }
 
 /* ---- Reference-style spelling context menu (editor/menu.rs) -------------
@@ -2043,6 +2210,8 @@ static void gr_spell_right_click_cb(gpointer gesture, int n_press, double x, dou
     if (!view) return;
     GtkTextBuffer *b = gtk_text_view_get_buffer((GtkTextView *)view);
     if (!b) return;
+    gr_ctx_view = view;
+    gr_ctx_root = (GMenu *)g_object_get_data((gpointer)view, "gr-ctx-menu");
     GtkTextIter at;
     int bx = 0, by = 0;
     gtk_text_view_window_to_buffer_coords((GtkTextView *)view, 1 /* WIDGET */,
@@ -2065,6 +2234,10 @@ static void gr_spell_install_view(GtkWidget *view, GtkTextBuffer *buffer) {
 
     gr_ctx_view = view;
     GSimpleActionGroup *group = g_simple_action_group_new();
+    /* Per-view context menu model so multiple windows do not share one
+       GMenu that a later window's right-click would rebuild. */
+    GMenu *view_menu = g_menu_new();
+    g_object_set_data((gpointer)view, "gr-ctx-menu", view_menu);
     struct { const char *name; const void *type; GCallback cb; } defs[] = {
         { "suggest", (const void *)"s", (GCallback)gr_ctx_suggest_cb },
         { "language", (const void *)"s", (GCallback)gr_ctx_language_cb },
@@ -2082,7 +2255,7 @@ static void gr_spell_install_view(GtkWidget *view, GtkTextBuffer *buffer) {
     gtk_widget_insert_action_group(view, "grctx", (gpointer)group);
     g_object_unref(group);
 
-    gr_ctx_root = g_menu_new();
+    gr_ctx_root = view_menu;
     gtk_text_view_set_extra_menu((GtkTextView *)view, (GMenuModel *)gr_ctx_root);
     /* Populate an initial menu for the current cursor position. */
     GtkTextIter cur;
@@ -2210,37 +2383,67 @@ size_t gr_snapshot_id(uint8_t *out, size_t cap) {
     return gr_copy_out(combined, out, cap);
 }
 
-/* ---------------- File change monitor (external edits) ---------------- */
+/* ---------------- File change monitor (external edits, per window) -------- */
 
-static GFileMonitor *gr_file_monitor = NULL;
-static unsigned int gr_file_monitor_coalesce = 0u;
+#define GR_MAX_WATCHES 32u
+typedef struct {
+    uint64_t ctx;
+    GFileMonitor *monitor;
+    unsigned int coalesce;
+} GrWatch;
+static GrWatch gr_watches[GR_MAX_WATCHES];
+
+static GrWatch *gr_watch_find(uint64_t ctx) {
+    for (unsigned int i = 0; i < GR_MAX_WATCHES; i++) {
+        if (gr_watches[i].ctx == ctx) return &gr_watches[i];
+    }
+    return NULL;
+}
+
+static GrWatch *gr_watch_alloc(uint64_t ctx) {
+    GrWatch *w = gr_watch_find(ctx);
+    if (w) return w;
+    for (unsigned int i = 0; i < GR_MAX_WATCHES; i++) {
+        if (gr_watches[i].ctx == 0u && gr_watches[i].monitor == NULL &&
+            gr_watches[i].coalesce == 0u) {
+            gr_watches[i].ctx = ctx;
+            return &gr_watches[i];
+        }
+    }
+    return NULL;
+}
 
 static gboolean gr_file_monitor_fire(gpointer data) {
-    (void)data;
-    gr_file_monitor_coalesce = 0u;
-    gr_emit(GR_EV_CLICKED, GR_SLOT_ACTION, 0, 0, "file_changed_external");
+    uint64_t ctx = (uint64_t)(uintptr_t)data;
+    GrWatch *w = gr_watch_find(ctx);
+    if (w) w->coalesce = 0u;
+    gr_emit_ctx(ctx, GR_EV_CLICKED, GR_SLOT_ACTION, 0, 0, "file_changed_external");
     return 0; /* G_SOURCE_REMOVE */
 }
 
 static void gr_file_monitor_changed(GFileMonitor *mon, GFile *file, GFile *other,
                                     int event_type, gpointer data) {
-    (void)mon; (void)file; (void)other; (void)data;
+    (void)mon; (void)file; (void)other;
+    uint64_t ctx = (uint64_t)(uintptr_t)data;
     /* Metadata/xattr writes (including our own language persistence) must not
        raise the "file changed on disk" banner. */
     if (event_type == GR_FM_ATTRIBUTE_CHANGED) return;
     if (event_type != GR_FM_CHANGED && event_type != GR_FM_CHANGES_DONE &&
         event_type != GR_FM_DELETED && event_type != GR_FM_CREATED &&
         event_type != GR_FM_MOVED && event_type != GR_FM_RENAMED) return;
+    GrWatch *w = gr_watch_find(ctx);
+    if (!w) return;
     /* Coalesce a burst of CHANGED signals from one external write. */
-    if (gr_file_monitor_coalesce == 0u) {
-        gr_file_monitor_coalesce = g_timeout_add(250u, gr_file_monitor_fire, NULL);
+    if (w->coalesce == 0u) {
+        w->coalesce = g_timeout_add(250u, gr_file_monitor_fire, (gpointer)(uintptr_t)ctx);
     }
 }
 
-void gr_file_unwatch(void);
+void gr_file_unwatch(uint64_t ctx);
 
-void gr_file_watch(const uint8_t *path, size_t n) {
-    gr_file_unwatch();
+void gr_file_watch(uint64_t ctx, const uint8_t *path, size_t n) {
+    if (ctx == 0u) return;
+    gr_file_unwatch(ctx);
     if (!path || n == 0u) return;
     char *p = gr_str(path, n);
     GFile *f = g_file_new_for_path(p);
@@ -2250,22 +2453,31 @@ void gr_file_watch(const uint8_t *path, size_t n) {
     GFileMonitor *m = g_file_monitor_file(f, GR_FILE_MONITOR_WATCH_MOVES, NULL, &err);
     if (err) g_error_free(err);
     if (m) {
-        g_signal_connect_data(m, "changed", (GCallback)gr_file_monitor_changed, NULL, NULL, 0);
-        gr_file_monitor = m; /* keep the monitor alive until unwatch */
+        GrWatch *w = gr_watch_alloc(ctx);
+        if (w) {
+            g_signal_connect_data(m, "changed", (GCallback)gr_file_monitor_changed,
+                                  (gpointer)(uintptr_t)ctx, NULL, 0);
+            w->monitor = m; /* keep the monitor alive until unwatch */
+        } else {
+            g_object_unref(m);
+        }
     }
     g_object_unref(f);
 }
 
-void gr_file_unwatch(void) {
-    if (gr_file_monitor_coalesce != 0u) {
-        g_source_remove(gr_file_monitor_coalesce);
-        gr_file_monitor_coalesce = 0u;
+void gr_file_unwatch(uint64_t ctx) {
+    GrWatch *w = gr_watch_find(ctx);
+    if (!w) return;
+    if (w->coalesce != 0u) {
+        g_source_remove(w->coalesce);
+        w->coalesce = 0u;
     }
-    if (gr_file_monitor) {
-        g_file_monitor_cancel(gr_file_monitor);
-        g_object_unref(gr_file_monitor);
-        gr_file_monitor = NULL;
+    if (w->monitor) {
+        g_file_monitor_cancel(w->monitor);
+        g_object_unref(w->monitor);
+        w->monitor = NULL;
     }
+    w->ctx = 0u;
 }
 
 /* ---------------- GSettings, clipboard, file dialogs, open URI ---------------- */
@@ -2354,6 +2566,10 @@ void gr_file_dialog(uint64_t win, int32_t mode, const uint8_t *title, size_t tn,
                     const uint8_t *initial, size_t in, const uint8_t *folder, size_t fn,
                     uint32_t slot) {
     GtkFileDialog *dlg = gtk_file_dialog_new();
+    if (win) {
+        uint64_t ctx = gr_ctx_of_widget((GtkWidget *)(uintptr_t)win);
+        if (ctx) g_object_set_data((gpointer)dlg, "gr-ctx", (gpointer)(uintptr_t)ctx);
+    }
     char *t = gr_str(title, tn);
     char *p = gr_str(initial, in);
     char *f = gr_str(folder, fn);
@@ -2610,7 +2826,8 @@ static void gr_web_title_notify_cb(gpointer obj, gpointer pspec, gpointer data) 
     WebKitWebView *wv = (WebKitWebView *)obj;
     const char *title = webkit_web_view_get_title(wv);
     if (title && strncmp(title, "grscroll:", 9) == 0) {
-        gr_emit(GR_EV_VALUE_CHANGED, (uint32_t)(uintptr_t)data, 0, 0, title + 9);
+        gr_emit_ctx(gr_ctx_of_widget((GtkWidget *)wv), GR_EV_VALUE_CHANGED,
+                    (uint32_t)(uintptr_t)data, 0, 0, title + 9);
     }
 }
 
@@ -2753,7 +2970,8 @@ static gboolean gr_files_drop_cb(gpointer target, const gpointer value,
         }
         g_free(path);
     }
-    if (count > 0) gr_emit(GR_EV_FILE_CHOSEN, slot, 1, count, joined);
+    GtkWidget *w = gtk_event_controller_get_widget((GtkEventController *)target);
+    if (count > 0) gr_emit_ctx(gr_ctx_of_widget(w), GR_EV_FILE_CHOSEN, slot, 1, count, joined);
     return count > 0 ? 1 : 0;
 }
 
@@ -2768,7 +2986,8 @@ static gboolean gr_string_drop_cb(gpointer target, const gpointer value,
         return 0;
     }
     gr_dnd_place_at(target, x, y);
-    gr_emit(GR_EV_FILE_CHOSEN, slot, 2, 0, text);
+    GtkWidget *w = gtk_event_controller_get_widget((GtkEventController *)target);
+    gr_emit_ctx(gr_ctx_of_widget(w), GR_EV_FILE_CHOSEN, slot, 2, 0, text);
     return 1;
 }
 
