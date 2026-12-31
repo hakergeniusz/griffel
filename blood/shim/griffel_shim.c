@@ -108,6 +108,7 @@ extern void adw_toast_overlay_set_child(AdwToastOverlay *self, GtkWidget *child)
 extern void adw_toast_overlay_add_toast(AdwToastOverlay *self, AdwToast *toast);
 extern AdwToast *adw_toast_new(const char *title);
 extern void adw_toast_set_timeout(AdwToast *self, uint32_t timeout);
+extern void adw_toast_set_button_label(AdwToast *self, const char *label);
 extern AdwStyleManager *adw_style_manager_get_default(void);
 extern void adw_style_manager_set_color_scheme(AdwStyleManager *self, int scheme);
 extern gboolean adw_style_manager_get_dark(AdwStyleManager *self);
@@ -135,6 +136,14 @@ extern WebKitSettings *webkit_settings_new(void);
 extern void webkit_settings_set_enable_javascript(WebKitSettings *s, gboolean enabled);
 extern void webkit_settings_set_auto_load_images(WebKitSettings *s, gboolean enabled);
 extern void webkit_settings_set_allow_file_access_from_file_urls(WebKitSettings *s, gboolean enabled);
+extern void webkit_settings_set_enable_developer_extras(WebKitSettings *s, gboolean enabled);
+typedef struct _WebKitPolicyDecision WebKitPolicyDecision;
+typedef struct _WebKitNavigationAction WebKitNavigationAction;
+typedef struct _WebKitURIRequest WebKitURIRequest;
+extern WebKitNavigationAction *webkit_navigation_policy_decision_get_navigation_action(WebKitPolicyDecision *decision);
+extern WebKitURIRequest *webkit_navigation_action_get_request(WebKitNavigationAction *action);
+extern const char *webkit_uri_request_get_uri(WebKitURIRequest *request);
+extern void webkit_policy_decision_ignore(WebKitPolicyDecision *decision);
 extern void webkit_web_view_set_settings(WebKitWebView *view, WebKitSettings *settings);
 extern WebKitSettings *webkit_web_view_get_settings(WebKitWebView *view);
 extern void webkit_web_view_load_html(WebKitWebView *view, const char *content, const char *base_uri);
@@ -1338,6 +1347,9 @@ void gr_widget_set_size_request(uint64_t w, int32_t width, int32_t height) {
 int32_t gr_widget_get_width(uint64_t w) {
     return w ? gtk_widget_get_width((GtkWidget *)(uintptr_t)w) : 0;
 }
+int32_t gr_widget_get_height(uint64_t w) {
+    return w ? gtk_widget_get_height((GtkWidget *)(uintptr_t)w) : 0;
+}
 void gr_paned_set_orientation(uint64_t paned, int32_t vertical) {
     if (paned) gtk_orientable_set_orientation((GtkWidget *)(uintptr_t)paned, vertical ? 1 : 0);
 }
@@ -1358,6 +1370,50 @@ void gr_toast(uint64_t ov, const uint8_t *p, size_t n, uint32_t timeout_ms) {
     adw_toast_set_timeout(toast, secs);
     adw_toast_overlay_add_toast((AdwToastOverlay *)(uintptr_t)ov, toast);
     free(s);
+}
+
+typedef struct {
+    uint64_t ctx;
+    char *action;
+} GrToastAction;
+
+static void gr_toast_action_cb(AdwToast *toast, gpointer data) {
+    (void)toast;
+    GrToastAction *a = (GrToastAction *)data;
+    if (!a) return;
+    gr_emit_ctx(a->ctx, GR_EV_CLICKED, GR_SLOT_ACTION, 0, 0, a->action);
+}
+
+static void gr_toast_action_free(gpointer data) {
+    GrToastAction *a = (GrToastAction *)data;
+    if (!a) return;
+    free(a->action);
+    free(a);
+}
+
+void gr_toast_action(uint64_t ov, const uint8_t *p, size_t n, uint32_t timeout_ms,
+                     const uint8_t *label, size_t ln, const uint8_t *action, size_t an) {
+    if (!ov) return;
+    char *s = gr_str(p, n);
+    char *lbl = gr_str(label, ln);
+    char *act = gr_str(action, an);
+    AdwToast *toast = adw_toast_new(s ? s : "");
+    adw_toast_set_timeout(toast, timeout_ms);
+    if (lbl && lbl[0]) {
+        adw_toast_set_button_label(toast, lbl);
+        GrToastAction *a = (GrToastAction *)calloc(1, sizeof(GrToastAction));
+        if (a) {
+            a->ctx = gr_ctx_of_widget((GtkWidget *)(uintptr_t)ov);
+            a->action = act ? strdup(act) : NULL;
+            g_signal_connect_data((gpointer)toast, "button-clicked",
+                                  (GCallback)gr_toast_action_cb, a,
+                                  (void (*)(gpointer))gr_toast_action_free, 0);
+        }
+    }
+    adw_toast_overlay_add_toast((AdwToastOverlay *)(uintptr_t)ov, toast);
+    free(s);
+    free(lbl);
+    free(act);
 }
 
 /* ---------------- Source editor ---------------- */
@@ -1936,6 +1992,28 @@ void gr_view_scroll_to_cursor(uint64_t view, uint64_t buf) {
 
 /* ---------------- WebKit preview ---------------- */
 
+/* WebKitPolicyDecisionType: NAVIGATION_ACTION = 0. Web links open in the
+   external browser; the preview never navigates itself. */
+static int gr_web_decide_policy_cb(WebKitWebView *wv, WebKitPolicyDecision *decision,
+                                   int decision_type, gpointer data) {
+    (void)wv; (void)data;
+    if (!decision || decision_type != 0) return 0;
+    WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(decision);
+    if (!action) return 0;
+    WebKitURIRequest *req = webkit_navigation_action_get_request(action);
+    const char *uri = req ? webkit_uri_request_get_uri(req) : NULL;
+    if (!uri) return 0;
+    if (strncmp(uri, "http://", 7) == 0 || strncmp(uri, "https://", 8) == 0
+        || strncmp(uri, "ftp://", 6) == 0 || strncmp(uri, "mailto:", 7) == 0) {
+        GError *err = NULL;
+        g_app_info_launch_default_for_uri(uri, NULL, &err);
+        if (err) g_error_free(err);
+        webkit_policy_decision_ignore(decision);
+        return 1;
+    }
+    return 0;
+}
+
 uint64_t gr_web_view_new(void) {
     GtkWidget *w = webkit_web_view_new();
     if (!w) return 0u;
@@ -1943,8 +2021,11 @@ uint64_t gr_web_view_new(void) {
     webkit_settings_set_enable_javascript(settings, 0);
     webkit_settings_set_auto_load_images(settings, 1);
     webkit_settings_set_allow_file_access_from_file_urls(settings, 0);
+    webkit_settings_set_enable_developer_extras(settings, 0);
     webkit_web_view_set_settings((WebKitWebView *)w, settings);
     g_object_unref(settings);
+    g_signal_connect_data((gpointer)w, "decide-policy",
+                          (GCallback)gr_web_decide_policy_cb, NULL, NULL, 0);
     return (uint64_t)(uintptr_t)w;
 }
 void gr_web_view_set_security(uint64_t web, int32_t allow_js, int32_t allow_local_files) {
@@ -3856,6 +3937,10 @@ void gr_popover_connect_show(uint64_t pop, uint32_t slot) {
 
 /* ---- About window -------------------------------------------------------- */
 
+extern void adw_about_window_set_debug_info(gpointer self, const char *debug_info);
+extern void adw_about_window_set_release_notes_version(gpointer self, const char *version);
+extern void adw_about_window_set_release_notes(gpointer self, const char *release_notes);
+
 void gr_about_show(uint64_t parent,
                    const uint8_t *p_name, size_t n_name,
                    const uint8_t *p_version, size_t n_version,
@@ -3863,7 +3948,8 @@ void gr_about_show(uint64_t parent,
                    const uint8_t *p_website, size_t n_website,
                    const uint8_t *p_issue, size_t n_issue,
                    const uint8_t *p_dev, size_t n_dev,
-                   const uint8_t *p_copy, size_t n_copy) {
+                   const uint8_t *p_copy, size_t n_copy,
+                   const uint8_t *p_debug, size_t n_debug) {
     GtkWidget *d = adw_about_window_new();
     if (!d) return;
     char *name = gr_str(p_name, n_name);
@@ -3873,6 +3959,7 @@ void gr_about_show(uint64_t parent,
     char *issue = gr_str(p_issue, n_issue);
     char *dev = gr_str(p_dev, n_dev);
     char *copy = gr_str(p_copy, n_copy);
+    char *debug = gr_str(p_debug, n_debug);
     if (name) adw_about_window_set_application_name(d, name);
     adw_about_window_set_application_icon(d, "io.github.hakergeniusz.Griffel-blood");
     if (version) adw_about_window_set_version(d, version);
@@ -3890,12 +3977,20 @@ void gr_about_show(uint64_t parent,
     adw_about_window_set_license_type(d, 7);
     if (website) adw_about_window_add_link(d, "Website", website);
     if (issue) adw_about_window_add_link(d, "Report an Issue", issue);
+    adw_about_window_add_link(d, "Donate", "https://github.com/sponsors/hakergeniusz");
+    adw_about_window_add_link(d, "Translate", "https://github.com/hakergeniusz/griffel");
+    if (version) adw_about_window_set_release_notes_version(d, version);
+    adw_about_window_set_release_notes(d,
+        "<p>Initial release: editing, in-place highlighting, live preview,</p>"
+        "<p>Focus and Hemingway modes, spell checking, peek popovers, export,</p>"
+        "<p>snapshots and recovery.</p>");
+    if (debug) adw_about_window_set_debug_info(d, debug);
     if (parent) gtk_window_set_transient_for((GtkWindow *)(uintptr_t)parent,
                                              (GtkWindow *)(uintptr_t)parent);
     gtk_window_set_modal((GtkWindow *)(uintptr_t)d, 1);
     gtk_window_present((GtkWindow *)(uintptr_t)d);
     free(name); free(version); free(comments); free(website);
-    free(issue); free(dev); free(copy);
+    free(issue); free(dev); free(copy); free(debug);
 }
 
 /* ---- Keyboard shortcuts window (GtkBuilder XML) -------------------------- */

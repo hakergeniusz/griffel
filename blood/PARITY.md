@@ -537,6 +537,7 @@ snapshot gaps from the previous notes.
 - Previously noted gaps owned by sibling passes remain (multi-window, bar
   auto-hide, statistics popover, remote-file metadata limits, etc.).
 
+<<<<<<< HEAD
 ## Toolbar/DnD/UI audit pass (fourth)
 
 - **Bottom toolbar toggle + persistence** (`02-ui-layout.md` §5,
@@ -635,3 +636,105 @@ snapshot gaps from the previous notes.
   its per-window single-document model (multi-window parity).
 - True worker-thread highlighting/stats remains owned by the sibling
   worker-parity pass and was intentionally left untouched.
+=======
+## Feature/behavior audit pass (`feat/griffel-feature-audit-parity`)
+
+Fresh audit of menus, document actions, export options, preferences,
+recovery/recents/tutorial, shortcuts, search/replace, Focus/Hemingway, spelling
+and preview security against the reference docs/source, excluding the worker
+internals and the bottom-toolbar collapse/DnD owned by the sibling pass.
+
+- **Input format is now wired through conversion** (`preview.blood`,
+  `export.blood`, `main.blood`): the Preferences flavor (`markdown`,
+  `commonmark`, `gfm`, `markdown_mmd`, `markdown_strict`) selects Pandoc's
+  `--from` for preview, quick/advanced exports and Copy HTML; restricted
+  renders append the raw-HTML-disabling extension set.
+- **Document encoding** (`encoding.blood`, `files.blood`, `main.blood`):
+  loading tries UTF-8 (stripping a UTF-8 BOM), then UTF-16 LE/BE BOMs, then
+  a Windows-1252/Latin-1 fallback; saving writes the original encoding and
+  falls back to UTF-8 (updating the stored label) when a character is not
+  representable. Binary NUL bytes and malformed/truncated UTF-16 are rejected
+  with the open-error dialog; CRLF is preserved. Pure round-trip tests cover
+  UTF-8/BOM, CP1252 (incl. smart quotes/euro), UTF-16 surrogate pairs and
+  fallbacks.
+- **Export** (`export.blood`, `main.blood`): full 19-format option-visibility
+  matrix and remaining options (relative->absolute path rewriting, number
+  sections, A4/Letter page size, 4:3/16:9 slide size, self-contained HTML,
+  syntax-highlight enable + seven styles, incremental bullets). The advanced
+  dialog is a two-pane modal (format list + per-format options pane) with
+  Export/Cancel and a missing-TeX warning page with copy-install-command;
+  quick HTML captures the active scheme stylesheet; PDF/ODT/DOCX use the
+  bundled Typst template/reference documents when the resource directory is
+  present; reveal.js exports copy the bundled library beside the HTML; the
+  Save button is now a split button whose attached menu starts with Save As,
+  quick exports, Advanced Export and Copy HTML.
+- **Preferences / modes** (`prefs.blood`, `main.blood`, `shim.blood`,
+  `griffel_shim.c`): persisted `hemingway-mode`, `hemingway-toast-count` and
+  `autosave-period` keys (autosave loop uses the period), defaults corrected
+  to 600 px window height and full-width preview; Hemingway state and blocked
+  toast count survive sessions and broadcast globally; blocked-deletion toast
+  has a Learn More action opening the Hemingway help dialog; Focus Mode
+  margins follow half the editor viewport; Preferences shows input-format and
+  preview-security descriptions plus per-flavor help buttons; Escape closes
+  Preferences.
+- **Search/replace** (`search.blood`, `main.blood`): regex replacements expand
+  `$1`/`${1}`/`${name}`/`$$` and `\1`/`\n`/`\t`/`\\` backreferences for both
+  Replace and Replace All (literal searches stay verbatim); no-match state is
+  shown on the find entry; toggling replace mode activates find.
+- **Preview/document chrome** (`preview.blood`, `main.blood`,
+  `griffel_shim.c`): a file's explicitly chosen/decided security level is
+  retained across preview toggles until another file is loaded; the separate
+  preview window title now tracks the main title including the dirty marker;
+  the headerbar shows the document folder subtitle and full-path tooltip;
+  preview navigation to http/https/ftp/mailto opens the external browser and
+  is denied in the web view; developer extras are disabled.
+- **Tutorial and help** (`tutorial.blood`, `main.blood`): the tutorial now
+  includes live examples of all documented constructs (fenced code, link,
+  image, table, math, footnote), recents/export/shortcuts pointers, and opens
+  through application routing into an empty or new window (never deduped,
+  never replaces a non-empty document, never added to recents). About gained
+  release notes, Donate/Translate links and a problem-details expander with
+  version/settings diagnostics; the shortcuts window lists F8 Code Mode and
+  Ctrl+4.
+
+### Verification (feature audit pass)
+
+- `blood check`: ok.
+- `blood test --release`: **99/99 pass** (previous 89 + 10 new pure/native
+  tests: regex backreference expansion, preference keys/debug info, preview
+  flavor/title/default layout, export option-matrix args/relative-path
+  rewrite/TeX guidance, encoding UTF-8/CP1252/UTF-16 round-trips and invalid
+  input, expanded tutorial).
+- `blood lint`: no errors; remaining warnings/advice are the pre-existing
+  needless-clone/unwired-export style items plus unwired compatibility wrappers
+  kept for tests.
+- `blood build griffel.main --release`: ok.
+- Safe Xvfb smoke (`/tmp/ai-agent/griffel-feature-audit-parity/smoke.sh`,
+  private `DISPLAY=:97`, `GDK_BACKEND=x11`, `WAYLAND_DISPLAY`/`WAYLAND_SOCKET`
+  unset, private HOME/XDG dirs, `dbus-run-session`, `GTK_A11Y=none`,
+  `G_DEBUG=fatal-criticals`, one window, trap-cleaned): opened a CP1252
+  `note.md`, saved via Ctrl+S and verified the file stayed byte-identical
+  `b'h\xe9llo world\n'` (encoding preserved); Ctrl+T wrote
+  `hemingway-mode=true`, typed `XY`, BackSpace was blocked (file saved as
+  `b'h\xe9llo world\nXY'`, `hemingway-toast-count=1`), Ctrl+T wrote
+  `hemingway-mode=false`; Ctrl+D twice (Focus) and Ctrl+F/Esc (search) ran
+  cleanly; Ctrl+, opened the Preferences window and Escape closed it; Ctrl+Q
+  exited 0 with no app criticals/crash.
+
+### Remaining gaps after feature audit pass
+
+- Save progress bar and session-logout inhibition while dirty are still not
+  implemented; saves are synchronous atomic writes.
+- Open/save dialogs still use the platform defaults without explicit
+  Markdown/plain-text filter lists.
+- Full charset auto-detection (chardetng-style CJK/SJI/KOI8 families) is not
+  ported; the fallback covers UTF-8/UTF-16 BOMs and Windows-1252/Latin-1.
+- Reveal.js export saves the HTML via the normal file dialog and copies the
+  library next to it rather than using a folder chooser; DZSlides still uses
+  the generic HTML5 target instead of fetching pandoc's dzslides template.
+- Literal (non-regex) case-insensitive search remains ASCII-case-insensitive;
+  regex case-insensitive matching uses the regex engine.
+- Narrow-header compact variant, bottom-toolbar expand/collapse and rich-text
+  DnD remain owned by sibling pass; preview conversion still runs on the main
+  loop rather than a cancellable background conversion.
+>>>>>>> 14d61ed (feat(blood): close feature audit gaps in export, modes, search and files)

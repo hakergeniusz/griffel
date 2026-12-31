@@ -100,7 +100,6 @@ pub enum PreviewMode {
 
 pub fn parse_preview_mode(s: str) -> PreviewMode {
     match s {
-        "full-width" => .FullWidth,
         "half-width" => .HalfWidth,
         "half-height" => .HalfHeight,
         "windowed" => .Windowed,
@@ -117,8 +116,23 @@ pub fn preview_mode_name(m: PreviewMode) -> str {
     }
 }
 
+/// Title of the separate preview window (`14-presentation-details.md` §6):
+/// the main document title (including the dirty marker and app suffix)
+/// followed by a "Preview" suffix.
+pub fn preview_window_title_for(path: str, dirty: bool) -> str {
+    let base = if path.is_empty() { "New File" } else { leaf(path) }
+    let marker = if dirty { "• " } else { "" }
+    "${marker}${base} — Griffel — Preview"
+}
+
 pub fn preview_window_title(path: str) -> str {
-    if path.is_empty() { "New File — Preview" } else { "${leaf(path)} — Preview" }
+    preview_window_title_for(path, false)
+}
+
+/// Pandoc `--from` flavor for the input-format preference, with raw HTML
+/// disabled for restricted renders (`03-live-preview.md` §4).
+pub fn pandoc_flavor(format_id: str, restricted: bool) -> str {
+    pandoc_format_for(format_id, restricted)
 }
 
 fn count_byte_run(s: str, at: u64, c: u8) -> u64 {
@@ -819,8 +833,12 @@ needs { std.sys.Process } {
 /// Run external Pandoc with the document on stdin. Returns `.None` when
 /// Pandoc is missing, fails, produces empty/invalid output, or times out.
 pub fn pandoc_fragment(text: str, restricted: bool) -> Option<str> needs { std.sys.Process } {
-    match pandoc_convert_result(text, restricted, "markdown") {
-        .Ok(fragment) => .Some(fragment)
+    pandoc_fragment_format(text, restricted, "markdown")
+}
+
+pub fn pandoc_fragment_format(text: str, restricted: bool, format_id: str) -> Option<str> needs { std.sys.Process } {
+    match pandoc_convert_result(text, restricted, format_id) {
+        .Ok(fragment) => .Some(fragment),
         .Err(_) => .None,
     }
 }
@@ -843,8 +861,13 @@ needs { std.sys.Process } {
 /// when available and falls back to the safe built-in renderer otherwise.
 pub fn render_preview_for_scheme(text: str, restricted: bool, scheme: str,
                                  system_dark: bool) -> str needs { std.sys.Process } {
+    render_preview_for_scheme_format(text, restricted, scheme, system_dark, "markdown")
+}
+
+pub fn render_preview_for_scheme_format(text: str, restricted: bool, scheme: str,
+                                        system_dark: bool, format_id: str) -> str needs { std.sys.Process } {
     let total_lines = text.split("\n").len()
-    let page = match pandoc_fragment(text, restricted) {
+    let page = match pandoc_fragment_format(text, restricted, format_id) {
         .Some(fragment) => preview_page_scheme(fragment, scheme, system_dark),
         .None => preview_page_scheme(markdown_to_html_anchored(text), scheme, system_dark),
     }
@@ -946,8 +969,13 @@ test "preview_layout_modes" {
     assert preview_mode_name(.HalfWidth) == "half-width"
     assert preview_mode_name(.HalfHeight) == "half-height"
     assert preview_mode_name(.Windowed) == "windowed"
-    assert preview_window_title("") == "New File — Preview"
-    assert preview_window_title("/home/u/doc.md") == "doc.md — Preview"
+    assert preview_window_title_for("", false) == "New File — Griffel — Preview"
+    assert preview_window_title_for("/home/u/doc.md", false) == "doc.md — Griffel — Preview"
+    assert preview_window_title_for("/home/u/doc.md", true) == "• doc.md — Griffel — Preview"
+    assert pandoc_flavor("markdown", false) == "markdown"
+    assert pandoc_flavor("markdown", true) == "markdown-raw_html-native_divs-native_spans-raw_attribute"
+    assert pandoc_flavor("gfm", false) == "gfm"
+    assert pandoc_flavor("bogus", false) == "markdown"
 }
 
 test "preview_input_formats" {

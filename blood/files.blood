@@ -1,13 +1,20 @@
 /// File I/O and preview helpers for the Griffel Blood beta.
 namespace griffel
 
+pub fn read_file_decoded(path: str) -> Result<DecodedText, str> needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => { return .Err("Could not read file") }
+    }
+    match decode_bytes(bytes.view_of()) {
+        .Ok(dec) => .Ok(dec),
+        .Err(msg) => .Err(msg),
+    }
+}
+
 pub fn read_file_text(path: str) -> Result<str, str> needs { std.sys.Fs } {
-    try {
-        let text = std.sys.Fs.read_text(path)?
-        .Ok(text)
-    } catch {
-        std.sys.IoError { .. } => .Err("Could not read file")
-        std.Malformed { .. } => .Err("File is not valid UTF-8")
+    match read_file_decoded(path) {
+        .Ok(dec) => .Ok(dec.text),
+        .Err(msg) => .Err(msg),
     }
 }
 
@@ -18,6 +25,19 @@ pub fn write_file_text(path: str, text: str) -> bool needs { std.sys.Fs } {
         true
     } catch {
         std.sys.IoError { .. } => false
+    }
+}
+
+/// Write `text` in its original encoding, falling back to UTF-8 when a
+/// character cannot be represented; returns the effective encoding label.
+pub fn write_file_encoded(path: str, text: str, encoding: str) -> Result<str, str>
+needs { std.sys.Fs } {
+    let (bytes, effective) = encode_text(text, encoding)
+    try {
+        std.sys.Fs.write_atomic(path, bytes.view_of())?
+        .Ok(effective)
+    } catch {
+        std.sys.IoError { .. } => .Err("Could not write file")
     }
 }
 

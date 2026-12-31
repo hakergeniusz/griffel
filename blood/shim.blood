@@ -121,10 +121,13 @@ pub extern service Shim {
     fn widget_set_align(w: u64, h: i32, v: i32) = "gr_widget_set_align"
     fn widget_set_size_request(w: u64, width: i32, height: i32) = "gr_widget_set_size_request"
     fn widget_get_width(w: u64) -> i32 = "gr_widget_get_width"
+    fn widget_get_height(w: u64) -> i32 = "gr_widget_get_height"
     fn paned_set_orientation(p: u64, vertical: i32) = "gr_paned_set_orientation"
     fn toast_overlay_new() -> u64 = "gr_toast_overlay_new"
     fn toast_overlay_set_child(ov: u64, child: u64) = "gr_toast_overlay_set_child"
     fn toast(ov: u64, text: [u8], timeout_ms: u32) = "gr_toast"
+    fn toast_action(ov: u64, text: [u8], timeout_ms: u32,
+                    label: [u8], action: [u8]) = "gr_toast_action"
 
     fn source_buffer_new() -> u64 = "gr_source_buffer_new"
     fn buffer_set_ctx(buf: u64, ctx: u64) = "gr_buffer_set_ctx"
@@ -229,7 +232,7 @@ pub extern service Shim {
     fn recent_list(mut out: [u8]) -> u64 = "gr_recent_list"
     fn popover_connect_show(pop: u64, slot: u32) = "gr_popover_connect_show"
     fn about_show(parent: u64, name: [u8], version: [u8], comments: [u8], website: [u8],
-                  issue: [u8], developer: [u8], copyright: [u8]) = "gr_about_show"
+                  issue: [u8], developer: [u8], copyright: [u8], debug_info: [u8]) = "gr_about_show"
     fn shortcuts_show(parent: u64) = "gr_shortcuts_show"
     fn file_spell_language(path: [u8], mut out: [u8]) -> u64 = "gr_file_spell_language"
     fn file_set_spell_language(path: [u8], lang: [u8]) -> i32 = "gr_file_set_spell_language"
@@ -304,6 +307,12 @@ pub fn file_dialog_at_s(win: u64, mode: i32, title: str, initial: str, folder: s
 pub fn toast_s(ov: u64, text: str, timeout_ms: u32) needs { Shim } {
     let b = std.bytes.of_str(text)
     Shim.toast(ov, b.view_of(), timeout_ms)
+}
+pub fn toast_action_s(ov: u64, text: str, timeout_ms: u32, label: str, action: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    let l = std.bytes.of_str(label)
+    let a = std.bytes.of_str(action)
+    Shim.toast_action(ov, b.view_of(), timeout_ms, l.view_of(), a.view_of())
 }
 pub fn buffer_set_text_s(buf: u64, text: str) needs { Shim } {
     let b = std.bytes.of_str(text)
@@ -392,6 +401,11 @@ pub fn widget_add_css_class_s(w: u64, cls: str) needs { Shim } {
     Shim.widget_add_css_class(w, b.view_of())
 }
 
+pub fn widget_remove_css_class_s(w: u64, cls: str) needs { Shim } {
+    let b = std.bytes.of_str(cls)
+    Shim.widget_remove_css_class(w, b.view_of())
+}
+
 pub fn css_set_app_s(css: str) needs { Shim } {
     let b = std.bytes.of_str(css)
     Shim.css_set_app(b.view_of())
@@ -408,7 +422,8 @@ pub fn recent_remove_s(path: str) needs { Shim } {
 }
 
 pub fn about_show_s(parent: u64, name: str, version: str, comments: str,
-                    website: str, issue: str, developer: str, copyright: str) needs { Shim } {
+                    website: str, issue: str, developer: str, copyright: str,
+                    debug_info: str) needs { Shim } {
     let n = std.bytes.of_str(name)
     let v = std.bytes.of_str(version)
     let c = std.bytes.of_str(comments)
@@ -416,8 +431,9 @@ pub fn about_show_s(parent: u64, name: str, version: str, comments: str,
     let i = std.bytes.of_str(issue)
     let d = std.bytes.of_str(developer)
     let cr = std.bytes.of_str(copyright)
+    let dbg = std.bytes.of_str(debug_info)
     Shim.about_show(parent, n.view_of(), v.view_of(), c.view_of(), w.view_of(),
-                    i.view_of(), d.view_of(), cr.view_of())
+                    i.view_of(), d.view_of(), cr.view_of(), dbg.view_of())
 }
 
 /// Read the platform recent list as newline-separated paths.

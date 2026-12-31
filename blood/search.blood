@@ -11,15 +11,22 @@ pub struct SearchQuery {
     pub wrap: bool = true
 }
 
+fn compile_query(q: SearchQuery) -> Option<regex.Matcher> {
+    let pat = if q.case_sensitive { q.needle.clone() } else { "(?i)${q.needle}" }
+    try {
+        .Some(regex.Matcher.compile(pat, regex.CompileOptions { budget: .Runtime })?)
+    } catch {
+        regex.Refused { .. } => .None
+    }
+}
+
 pub fn find_matches(text: str, q: SearchQuery) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     if q.needle.is_empty() { return out }
     if q.regex {
-        let pat = if q.case_sensitive { q.needle.clone() } else { "(?i)${q.needle}" }
-        let m = try {
-            regex.Matcher.compile(pat, regex.CompileOptions { budget: .Runtime })?
-        } catch {
-            regex.Refused { .. } => { return out }
+        let m = match compile_query(q) {
+            .Some(v) => v,
+            .None => { return out }
         }
         let caps: Vec<regex.Captures> = m.captures_all(text)
         let i: u64 = 0u64
@@ -48,9 +55,189 @@ pub fn find_matches(text: str, q: SearchQuery) -> Vec<(u64, u64)> {
     out
 }
 
+fn capture_text(hay: str, idx: u64, caps: regex.Captures) -> str {
+    match caps.text(hay, idx) {
+        .Some(t) => t,
+        .None => ""
+    }
+}
+
+/// Expand replacement backreferences for one regex match. Supports both
+/// GLib/GtkSourceView `\1` / `\n` / `\t` / `\\` syntax and the common
+/// `$1` / `${1}` / `${name}` / `$$` form. Unmatched or unknown groups expand
+/// to the empty string; literals pass through unchanged.
+pub fn expand_replacement(repl: str, hay: str, caps: regex.Captures) -> str {
+    let b: [u8] = repl
+    let out = ""
+    let i = 0u64
+    while i < b.len {
+        let c = b[i]
+        if c == 36u8 {
+            if i + 1u64 < b.len && b[i + 1u64] == 36u8 {
+                out.push("$")
+                i += 2u64
+                continue
+            }
+            if i + 1u64 < b.len && b[i + 1u64] == 123u8 {
+                let close = search_find_byte(b, i + 2u64, 125u8)
+                match close {
+                    .Some(end) => {
+                        let key = repl[i + 2u64..end].clone()
+                        let idx = try {
+                            std.num.parse_u64(key.clone())?
+                        } catch {
+                            std.Malformed { .. } => 1000000u64
+                            std.Overflow { .. } => 1000000u64
+                        }
+                        if idx != 1000000u64 {
+                            out.push(capture_text(hay, idx, caps))
+                        } else if !key.is_empty() && is_group_name(key.clone()) {
+                            match caps.name(key.clone()) {
+                                .Some(sp) => {
+                                    if sp.lo <= sp.hi && sp.hi <= hay.len() {
+                                        out.push(hay[sp.lo..sp.hi])
+                                    }
+                                }
+                                .None => {}
+                            }
+                        } else {
+                            out.push("$")
+                            out.push("{")
+                            out.push(key)
+                            out.push("}")
+                        }
+                        i = end + 1u64
+                        continue
+                    }
+                    .None => {}
+                }
+            } else if i + 1u64 < b.len && b[i + 1u64] >= 48u8 && b[i + 1u64] <= 57u8 {
+                let j = i + 1u64
+                while j < b.len && b[j] >= 48u8 && b[j] <= 57u8 { j += 1u64 }
+                let num = repl[i + 1u64..j].clone()
+                let idx = try { std.num.parse_u64(num)? } catch {
+                    std.Malformed { .. } => 1000000u64
+                    std.Overflow { .. } => 1000000u64
+                }
+                if idx != 1000000u64 { out.push(capture_text(hay, idx, caps)) }
+                i = j
+                continue
+            }
+        } else if c == 92u8 && i + 1u64 < b.len {
+            let n = b[i + 1u64]
+            if n >= 48u8 && n <= 57u8 {
+                let j = i + 1u64
+                while j < b.len && b[j] >= 48u8 && b[j] <= 57u8 { j += 1u64 }
+                let num = repl[i + 1u64..j].clone()
+                let idx = try { std.num.parse_u64(num)? } catch {
+                    std.Malformed { .. } => 1000000u64
+                    std.Overflow { .. } => 1000000u64
+                }
+                if idx != 1000000u64 { out.push(capture_text(hay, idx, caps)) }
+                i = j
+                continue
+            } else if n == 110u8 {
+                out.push("\n")
+                i += 2u64
+                continue
+            } else if n == 116u8 {
+                out.push("\t")
+                i += 2u64
+                continue
+            } else if n == 92u8 {
+                out.push("\\")
+                i += 2u64
+                continue
+            }
+        }
+        out.push(repl[i..i + search_utf8_step(b[i])].clone())
+        i += search_utf8_step(b[i])
+    }
+    out
+}
+
+fn search_utf8_step(lead: u8) -> u64 {
+    if lead < 128u8 { 1u64 }
+    else if (lead & 224u8) == 192u8 { 2u64 }
+    else if (lead & 240u8) == 224u8 { 3u64 }
+    else if (lead & 248u8) == 240u8 { 4u64 }
+    else { 1u64 }
+}
+
+fn search_find_byte(b: [u8], from: u64, c: u8) -> Option<u64> {
+    let i = from
+    while i < b.len {
+        if b[i] == c { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+fn is_group_name(key: str) -> bool {
+    if key.is_empty() { return false }
+    let b: [u8] = key
+    let first = b[0u64]
+    if !((first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8) || first == 95u8) {
+        return false
+    }
+    let i = 1u64
+    while i < b.len {
+        let c = b[i]
+        let ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+            || (c >= 48u8 && c <= 57u8) || c == 95u8
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Expand the replacement text for an existing regex match `[lo, hi)`
+/// (byte offsets). Literal searches keep the replacement verbatim.
+pub fn replacement_for_match(text: str, q: SearchQuery, lo: u64, hi: u64) -> str {
+    if !q.regex { return q.replacement.clone() }
+    let m = match compile_query(q) {
+        .Some(v) => v,
+        .None => { return q.replacement.clone() }
+    }
+    let caps: Vec<regex.Captures> = m.captures_all(text)
+    let i = 0u64
+    while i < caps.len() {
+        match caps[i].get(0u64) {
+            .Some(sp) => {
+                if sp.lo == lo && sp.hi == hi {
+                    return expand_replacement(q.replacement.clone(), text, caps[i])
+                }
+            }
+            .None => {}
+        }
+        i += 1u64
+    }
+    q.replacement.clone()
+}
+
 pub fn replace_all(text: str, q: SearchQuery) -> str {
     let hits = find_matches(text, q)
     if hits.len() == 0u64 { return text.clone() }
+    if q.regex {
+        let m = match compile_query(q) {
+            .Some(v) => v,
+            .None => { return text.clone() }
+        }
+        let caps: Vec<regex.Captures> = m.captures_all(text)
+        let out = ""
+        let at: u64 = 0u64
+        let i: u64 = 0u64
+        while i < hits.len() {
+            let (lo, hi) = hits[i]
+            if lo < at || i >= caps.len() { i += 1u64; continue }
+            out.push(text[at..lo])
+            out.push(expand_replacement(q.replacement.clone(), text, caps[i]))
+            at = hi
+            i += 1u64
+        }
+        out.push(text[at..])
+        return out
+    }
     let out = ""
     let at: u64 = 0u64
     let i: u64 = 0u64
@@ -123,6 +310,31 @@ test "search_regex" {
     assert find_matches("a12 b345 c6", q) == [(1u64, 3u64), (5u64, 8u64), (10u64, 11u64)]
     let bad = SearchQuery { needle: "[unclosed", regex: true, case_sensitive: true }
     assert find_matches("text", bad) == []
+}
+
+test "search_regex_replacement_backrefs" {
+    let q = SearchQuery {
+        needle: r"(?P<first>\w+) (\w+)",
+        replacement: r"$2 $1 / ${first} / \1",
+        regex: true,
+        case_sensitive: true,
+    }
+    assert replace_all("one two", q) == "two one / one / one"
+    let q2 = SearchQuery { needle: r"(\d+)-(\d+)", replacement: r"$2:$1", regex: true, case_sensitive: true }
+    assert replace_all("12-34 and 5-6", q2) == "34:12 and 6:5"
+    let q3 = SearchQuery { needle: "(a)", replacement: r"$$1\n\t\\", regex: true, case_sensitive: true }
+    let expected = r"$1"
+    expected.push("\n")
+    expected.push("\t")
+    expected.push("\\")
+    assert replace_all("a", q3) == expected
+    // Literal searches keep replacement text verbatim, including $ and backslashes.
+    let lit = SearchQuery { needle: "cat", replacement: r"$1\1", case_sensitive: false }
+    assert replace_all("cat", lit) == r"$1\1"
+    let q4 = SearchQuery { needle: "(cat)", replacement: r"[$1]", regex: true, case_sensitive: true }
+    assert replacement_for_match("a cat!", q4, 2u64, 5u64) == "[cat]"
+    assert replacement_for_match("a cat!", q4, 0u64, 1u64) == r"[$1]"
+    assert replacement_for_match("a cat!", lit, 2u64, 5u64) == r"$1\1"
 }
 
 test "search_replace_and_navigation" {
