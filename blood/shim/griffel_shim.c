@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -285,6 +286,7 @@ extern void gtk_label_set_ellipsize(GtkWidget *label, int mode);
 extern void gtk_label_set_wrap(GtkWidget *label, gboolean wrap);
 extern void gtk_label_set_justify(GtkWidget *label, int justification);
 extern void gtk_label_set_width_chars(GtkWidget *label, int n_chars);
+extern void gtk_label_set_max_width_chars(GtkWidget *label, int n_chars);
 extern GtkWidget *gtk_image_new_from_icon_name(const char *icon_name);
 extern void gtk_image_set_pixel_size(GtkWidget *image, int pixel_size);
 extern GtkWidget *gtk_stack_new(void);
@@ -307,7 +309,10 @@ extern GtkWidget *gtk_button_new_with_label(const char *label);
 extern GtkWidget *gtk_button_new_from_icon_name(const char *icon_name);
 extern void gtk_button_set_label(GtkWidget *button, const char *label);
 extern void gtk_button_set_child(GtkWidget *button, GtkWidget *child);
+extern GtkWidget *gtk_toggle_button_new(void);
 extern GtkWidget *gtk_toggle_button_new_with_label(const char *label);
+extern void gtk_image_set_from_icon_name(GtkWidget *image, const char *icon_name);
+extern void gtk_menu_button_set_icon_name(GtkWidget *menu_button, const char *icon_name);
 extern void gtk_toggle_button_set_active(GtkWidget *button, gboolean active);
 extern gboolean gtk_toggle_button_get_active(GtkWidget *button);
 extern GtkWidget *gtk_popover_new(void);
@@ -328,6 +333,8 @@ extern void gtk_scrolled_window_set_child(GtkWidget *sw, GtkWidget *child);
 extern void gtk_scrolled_window_set_policy(GtkWidget *sw, int hpolicy, int vpolicy);
 extern void gtk_scrolled_window_set_propagate_natural_height(GtkWidget *sw, gboolean propagate);
 extern void gtk_scrolled_window_set_max_content_height(GtkWidget *sw, int height);
+extern void gtk_scrolled_window_set_propagate_natural_width(GtkWidget *sw, gboolean propagate);
+extern void gtk_scrolled_window_set_max_content_width(GtkWidget *sw, int width);
 extern void gtk_editable_set_text(GtkWidget *editable, const char *text);
 extern const char *gtk_editable_get_text(GtkWidget *editable);
 
@@ -708,9 +715,22 @@ static void gr_clipboard_read_cb(gpointer clipboard, gpointer result, gpointer d
 
 /* ---------------- Application / window / theme ---------------- */
 
+static gboolean gr_tick_cb(gpointer data) {
+    (void)data;
+    /* Coalesced frame tick keeps the Blood event loop ticking for timers
+       (autosave, geometry, debounced preview/stats) while idle/focusless. */
+    blood_gobj_push_event(10u, 0u, 0, 0, NULL, 0u);
+    return 1;
+}
+
 uint64_t gr_app_new(const uint8_t *id_ptr, size_t id_len) {
     (void)adw_init();
     gtk_source_init();
+    static gboolean tick_started = 0;
+    if (!tick_started) {
+        tick_started = 1;
+        g_timeout_add(50u, gr_tick_cb, NULL);
+    }
     /* GtkRecentManager records the registering application by this name;
        without it add_item() warns and does not persist the entry. */
     g_set_application_name("Griffel");
@@ -981,6 +1001,9 @@ void gr_label_set_justify(uint64_t lbl, int32_t justify) {
 void gr_label_set_width_chars(uint64_t lbl, int32_t chars) {
     if (lbl) gtk_label_set_width_chars((GtkWidget *)(uintptr_t)lbl, chars);
 }
+void gr_label_set_max_width_chars(uint64_t lbl, int32_t chars) {
+    if (lbl) gtk_label_set_max_width_chars((GtkWidget *)(uintptr_t)lbl, chars);
+}
 uint64_t gr_image_new(const uint8_t *p, size_t n, int32_t pixel_size) {
     char *s = gr_str(p, n);
     GtkWidget *w = gtk_image_new_from_icon_name(s ? s : "");
@@ -1039,6 +1062,43 @@ uint64_t gr_toggle_action_new(const uint8_t *label, size_t ln, const uint8_t *ac
     free(a);
     return (uint64_t)(uintptr_t)w;
 }
+uint64_t gr_action_icon_button_new(const uint8_t *icon, size_t in,
+                                   const uint8_t *action, size_t an) {
+    char *i = gr_str(icon, in);
+    char *a = gr_str(action, an);
+    GtkWidget *w = gtk_button_new_from_icon_name(i ? i : "document-new");
+    if (a) {
+        g_object_set_data_full((gpointer)w, "gr-action", a, g_free);
+        a = NULL;
+        g_signal_connect_data(w, "clicked", (GCallback)gr_action_cb, NULL, NULL, 0);
+    }
+    free(i);
+    free(a);
+    return (uint64_t)(uintptr_t)w;
+}
+uint64_t gr_toggle_icon_action_new(const uint8_t *icon, size_t in,
+                                   const uint8_t *action, size_t an) {
+    char *i = gr_str(icon, in);
+    char *a = gr_str(action, an);
+    GtkWidget *w = gtk_toggle_button_new();
+    GtkWidget *img = gtk_image_new_from_icon_name(i ? i : "pan-end-symbolic");
+    gtk_button_set_child(w, img);
+    if (a) {
+        g_object_set_data_full((gpointer)w, "gr-action", a, g_free);
+        a = NULL;
+        g_signal_connect_data(w, "toggled", (GCallback)gr_toggle_cb, NULL, NULL, 0);
+    }
+    free(i);
+    free(a);
+    return (uint64_t)(uintptr_t)w;
+}
+void gr_button_set_icon(uint64_t w, const uint8_t *icon, size_t in) {
+    if (!w) return;
+    char *i = gr_str(icon, in);
+    GtkWidget *child = gtk_widget_get_first_child((GtkWidget *)(uintptr_t)w);
+    if (child && i) gtk_image_set_from_icon_name(child, i);
+    free(i);
+}
 void gr_widget_set_action_active(uint64_t w, int32_t active) {
     if (w) gtk_toggle_button_set_active((GtkWidget *)(uintptr_t)w, active != 0);
 }
@@ -1065,6 +1125,12 @@ void gr_menu_button_set_label(uint64_t mb, const uint8_t *p, size_t n) {
     if (!mb) return;
     char *s = gr_str(p, n);
     gtk_menu_button_set_label((GtkWidget *)(uintptr_t)mb, s ? s : "");
+    free(s);
+}
+void gr_menu_button_set_icon(uint64_t mb, const uint8_t *p, size_t n) {
+    if (!mb) return;
+    char *s = gr_str(p, n);
+    gtk_menu_button_set_icon_name((GtkWidget *)(uintptr_t)mb, s ? s : "open-menu-symbolic");
     free(s);
 }
 void gr_popover_popdown(uint64_t pop) {
@@ -1180,6 +1246,14 @@ void gr_scrolled_set_natural_height(uint64_t sw, int32_t max_height) {
     gtk_scrolled_window_set_propagate_natural_height(s, 1);
     gtk_scrolled_window_set_max_content_height(s, max_height);
 }
+void gr_scrolled_set_propagate_natural_width(uint64_t sw, int32_t prop) {
+    if (!sw) return;
+    gtk_scrolled_window_set_propagate_natural_width((GtkWidget *)(uintptr_t)sw, prop != 0);
+}
+void gr_scrolled_set_max_content_width(uint64_t sw, int32_t max_width) {
+    if (!sw) return;
+    gtk_scrolled_window_set_max_content_width((GtkWidget *)(uintptr_t)sw, max_width);
+}
 
 uint64_t gr_entry_new(void) {
     return (uint64_t)(uintptr_t)gtk_entry_new();
@@ -1278,7 +1352,10 @@ void gr_toast(uint64_t ov, const uint8_t *p, size_t n, uint32_t timeout_ms) {
     if (!ov) return;
     char *s = gr_str(p, n);
     AdwToast *toast = adw_toast_new(s ? s : "");
-    adw_toast_set_timeout(toast, timeout_ms);
+    /* AdwToast timeout is in seconds, while Blood passes milliseconds. */
+    uint32_t secs = (timeout_ms + 999u) / 1000u;
+    if (timeout_ms > 0u && secs == 0u) secs = 1u;
+    adw_toast_set_timeout(toast, secs);
     adw_toast_overlay_add_toast((AdwToastOverlay *)(uintptr_t)ov, toast);
     free(s);
 }
@@ -1936,7 +2013,8 @@ void gr_popover_popup(uint64_t pop) {
     if (pop) gtk_popover_popup((GtkWidget *)(uintptr_t)pop);
 }
 static void gr_popover_closed_cb(gpointer pop, gpointer data) {
-    gr_emit(GR_EV_SIGNAL, (uint32_t)(uintptr_t)data, (int64_t)(uintptr_t)pop, 0, NULL);
+    gr_emit_ctx(gr_ctx_of_widget((GtkWidget *)(uintptr_t)pop), GR_EV_SIGNAL,
+                (uint32_t)(uintptr_t)data, (int64_t)(uintptr_t)pop, 0, NULL);
 }
 void gr_popover_connect_closed(uint64_t pop, uint32_t slot) {
     if (!pop) return;
@@ -2414,7 +2492,8 @@ static void gr_ctx_ignore_cb(GSimpleAction *action, GVariant *param, gpointer ud
 
 static void gr_ctx_peek_cb(GSimpleAction *action, GVariant *param, gpointer ud) {
     (void)action; (void)param; (void)ud;
-    gr_emit(GR_EV_CLICKED, GR_SLOT_ACTION, 0, 0, "peek");
+    gr_emit_ctx(gr_ctx_view ? gr_ctx_of_widget((GtkWidget *)gr_ctx_view) : 0u,
+                GR_EV_CLICKED, GR_SLOT_ACTION, 0, 0, "peek");
 }
 
 static void gr_ctx_spell_cb(GSimpleAction *action, GVariant *param, gpointer ud) {
@@ -2565,10 +2644,6 @@ static void gr_ctx_rebuild(GtkWidget *view, GtkTextIter *iter) {
             g_menu_append(actions, "Add to Dictionary", "grctx.add");
             g_menu_append(actions, "Ignore Word", "grctx.ignore");
         }
-        int enabled = (adapter && gr_spell_api.adapter_get_enabled)
-            ? gr_spell_api.adapter_get_enabled(adapter) : 1;
-        g_menu_append(actions, enabled ? "✓ Check Spelling" : "Check Spelling", "grctx.spell");
-
         GMenu *languages = g_menu_new();
         const char *current = (adapter && gr_spell_api.adapter_get_language)
             ? gr_spell_api.adapter_get_language(adapter) : NULL;
@@ -2598,6 +2673,9 @@ static void gr_ctx_rebuild(GtkWidget *view, GtkTextIter *iter) {
         }
         g_menu_append_submenu(actions, "Spelling Language", (GMenuModel *)languages);
         g_object_unref(languages);
+        int enabled = (adapter && gr_spell_api.adapter_get_enabled)
+            ? gr_spell_api.adapter_get_enabled(adapter) : 1;
+        g_menu_append(actions, enabled ? "✓ Check Spelling" : "Check Spelling", "grctx.spell");
     }
     g_menu_append_section(gr_ctx_root, NULL, (GMenuModel *)actions);
     g_object_unref(actions);
@@ -2655,7 +2733,7 @@ static void gr_peek_ctrl_click_cb(gpointer gesture, int n_press, double x, doubl
     }
     gtk_text_buffer_place_cursor(b, &at);
     gtk_gesture_set_state((void *)gesture, 1 /* CLAIMED */);
-    gr_emit(GR_EV_CLICKED, GR_SLOT_ACTION, 0, 0, "peek");
+    gr_emit_ctx(gr_ctx_of_widget(view), GR_EV_CLICKED, GR_SLOT_ACTION, 0, 0, "peek");
 }
 
 /* Install the grctx action group, the dynamic extra menu and the right-click
@@ -3380,7 +3458,8 @@ void gr_preview_scroll_setup(uint64_t web, uint32_t slot) {
 
 static void gr_web_load_finished_emit(gpointer obj, int event, gpointer data) {
     if (event != 3) return;
-    gr_emit(GR_EV_SIGNAL, (uint32_t)(uintptr_t)data, (int64_t)(uintptr_t)obj, 0, NULL);
+    gr_emit_ctx(gr_ctx_of_widget((GtkWidget *)obj), GR_EV_SIGNAL,
+                (uint32_t)(uintptr_t)data, (int64_t)(uintptr_t)obj, 0, NULL);
 }
 
 void gr_web_connect_load_finished(uint64_t web, uint32_t slot) {
@@ -3487,6 +3566,20 @@ uint64_t gr_preview_spinner_new(void) {
     return (uint64_t)(uintptr_t)box;
 }
 
+uint64_t gr_peek_spinner_new(void) {
+    GtkWidget *box = gtk_box_new(1, 0);
+    if (!box) return 0u;
+    gtk_widget_set_valign(box, 3 /* CENTER */);
+    gtk_widget_set_halign(box, 3 /* CENTER */);
+    GtkWidget *spinner = gtk_spinner_new();
+    if (spinner) {
+        gtk_widget_set_size_request(spinner, 32, 32);
+        gtk_spinner_start(spinner);
+        gtk_box_append(box, spinner);
+    }
+    return (uint64_t)(uintptr_t)box;
+}
+
 uint64_t gr_preview_freeze_new(void) {
     GtkWidget *pic = gtk_picture_new();
     if (!pic) return 0u;
@@ -3570,6 +3663,7 @@ static gboolean gr_files_drop_cb(gpointer target, const gpointer value,
         GFile *f = (GFile *)l->data;
         if (!f) continue;
         char *path = g_file_get_path(f);
+        if (!path) path = g_file_get_uri(f);
         if (!path) continue;
         size_t len = strlen(path);
         if (used + len + 2 < sizeof(joined)) {
@@ -3622,6 +3716,36 @@ void gr_view_install_dnd(uint64_t view, uint32_t slot) {
         gtk_widget_add_controller((GtkWidget *)(uintptr_t)view,
                                   (GtkEventController *)(uintptr_t)strings);
     }
+}
+
+int32_t gr_file_is_image(const uint8_t *p, size_t n) {
+    char *path = gr_str(p, n);
+    if (!path || !path[0]) { free(path); return 0; }
+    GFile *f = g_file_new_for_path(path);
+    int32_t is_image = 0;
+    if (f) {
+        GFileInfo *info = g_file_query_info(f, "standard::content-type", 0, NULL, NULL);
+        if (info) {
+            const char *ct = g_file_info_get_attribute_string(info, "standard::content-type");
+            if (ct && strncmp(ct, "image/", 6) == 0) is_image = 1;
+            g_object_unref(info);
+        }
+        g_object_unref(f);
+    }
+    if (!is_image) {
+        const char *dot = strrchr(path, '.');
+        if (dot) {
+            static const char *exts[] = {".png", ".jpg", ".jpeg", ".gif", ".webp",
+                                         ".svg", ".bmp", ".avif", ".tif", ".tiff", NULL};
+            for (int i = 0; exts[i]; i++) {
+                size_t el = strlen(exts[i]);
+                size_t pl = strlen(dot);
+                if (pl == el && strcasecmp(dot, exts[i]) == 0) { is_image = 1; break; }
+            }
+        }
+    }
+    free(path);
+    return is_image;
 }
 
 /* ---- Recently used store ------------------------------------------------- */
@@ -3787,7 +3911,7 @@ void gr_shortcuts_show(uint64_t parent) {
 "<property name='title'>Keyboard Shortcuts</property>"
 "<child><object class='GtkShortcutsGroup'>"
 "<property name='title'>General</property>"
-"<child><object class='GtkShortcutsShortcut'><property name='title'>New document</property><property name='accelerator'>&lt;Primary&gt;n</property></object></child>"
+"<child><object class='GtkShortcutsShortcut'><property name='title'>New window</property><property name='accelerator'>&lt;Primary&gt;n</property></object></child>"
 "<child><object class='GtkShortcutsShortcut'><property name='title'>Open file</property><property name='accelerator'>&lt;Primary&gt;o</property></object></child>"
 "<child><object class='GtkShortcutsShortcut'><property name='title'>Save</property><property name='accelerator'>&lt;Primary&gt;s</property></object></child>"
 "<child><object class='GtkShortcutsShortcut'><property name='title'>Save As</property><property name='accelerator'>&lt;Primary&gt;&lt;Shift&gt;s</property></object></child>"
@@ -3801,6 +3925,7 @@ void gr_shortcuts_show(uint64_t parent) {
 "<child><object class='GtkShortcutsShortcut'><property name='title'>Toggle Focus Mode</property><property name='accelerator'>&lt;Primary&gt;d</property></object></child>"
 "<child><object class='GtkShortcutsShortcut'><property name='title'>Toggle Hemingway Mode</property><property name='accelerator'>&lt;Primary&gt;t</property></object></child>"
 "<child><object class='GtkShortcutsShortcut'><property name='title'>Toggle preview</property><property name='accelerator'>&lt;Primary&gt;p</property></object></child>"
+"<child><object class='GtkShortcutsShortcut'><property name='title'>Toggle Code Mode</property><property name='accelerator'>F8</property></object></child>"
 "<child><object class='GtkShortcutsShortcut'><property name='title'>Toggle fullscreen</property><property name='accelerator'>F11</property></object></child>"
 "<child><object class='GtkShortcutsShortcut'><property name='title'>Close dialog / search</property><property name='accelerator'>Escape</property></object></child>"
 "</object></child>"
@@ -3820,6 +3945,7 @@ void gr_shortcuts_show(uint64_t parent) {
 "<child><object class='GtkShortcutsShortcut'><property name='title'>Heading 1</property><property name='accelerator'>&lt;Primary&gt;1</property></object></child>"
 "<child><object class='GtkShortcutsShortcut'><property name='title'>Heading 2</property><property name='accelerator'>&lt;Primary&gt;2</property></object></child>"
 "<child><object class='GtkShortcutsShortcut'><property name='title'>Heading 3</property><property name='accelerator'>&lt;Primary&gt;3</property></object></child>"
+"<child><object class='GtkShortcutsShortcut'><property name='title'>Heading 4</property><property name='accelerator'>&lt;Primary&gt;4</property></object></child>"
 "</object></child>"
 "<child><object class='GtkShortcutsGroup'>"
 "<property name='title'>Editing</property>"

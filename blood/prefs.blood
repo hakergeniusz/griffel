@@ -12,7 +12,7 @@ namespace griffel
 @derive(Eq, Show)
 pub struct Prefs {
     pub width: u64 = 1000u64
-    pub height: u64 = 720u64
+    pub height: u64 = 600u64
     pub maximized: bool = false
     pub fullscreen: bool = false
     pub scheme: str = "system"
@@ -20,18 +20,23 @@ pub struct Prefs {
     pub sync_scroll: bool = true
     pub input_format: str = "markdown"
     pub security: str = "ask"
-    pub preview_mode: str = "half-width"
+    pub preview_mode: str = "full-width"
     pub preview_active: bool = false
     pub bigger_text: bool = false
     pub chars_per_line: u64 = 66u64
     pub autohide_headerbar: bool = true
     pub default_statistic: str = "words"
+    pub toolbar_visible: bool = false
+    pub hemingway_mode: bool = false
+    pub code_mode: bool = false
+    pub recovery_in_preferences: bool = false
+    pub hemingway_toast_count: u64 = 0u64
 }
 
 pub fn default_prefs() -> Prefs {
     Prefs {
         width: 1000u64,
-        height: 720u64,
+        height: 600u64,
         maximized: false,
         fullscreen: false,
         scheme: "system",
@@ -39,12 +44,17 @@ pub fn default_prefs() -> Prefs {
         sync_scroll: true,
         input_format: "markdown",
         security: "ask",
-        preview_mode: "half-width",
+        preview_mode: "full-width",
         preview_active: false,
         bigger_text: false,
         chars_per_line: 66u64,
         autohide_headerbar: true,
         default_statistic: "words",
+        toolbar_visible: false,
+        hemingway_mode: false,
+        code_mode: false,
+        recovery_in_preferences: false,
+        hemingway_toast_count: 0u64,
     }
 }
 
@@ -88,6 +98,21 @@ pub fn is_statistic_id(id: str) -> bool {
 /// the bars are not already hidden.
 pub fn autohide_should_hide(pref_on: bool, wide: bool, blocked: bool, already_hidden: bool) -> bool {
     pref_on && wide && !blocked && !already_hidden
+}
+
+/// Narrow layout (`02-ui-layout.md` §1): below 500 px the headerbar is
+/// compact, preview is forced full-width and auto-hide is disabled.
+pub const NARROW_LAYOUT_WIDTH: i64 = 500i64
+/// Below this width the bottom bar switches to the compact toolbar variant
+/// and the abbreviated statistics label (`02-ui-layout.md` §1/§5).
+pub const COMPACT_BOTTOM_WIDTH: i64 = 420i64
+
+pub fn is_narrow_layout(width: i64) -> bool {
+    width < NARROW_LAYOUT_WIDTH
+}
+
+pub fn is_compact_bottom_width(width: i64) -> bool {
+    width < COMPACT_BOTTOM_WIDTH
 }
 
 /// Clamp restored geometry to something the window manager can show.
@@ -181,6 +206,16 @@ fn apply_pref_key(mut p: Prefs, key: str, value: str) {
     } else if key == "default-statistic" {
         let s = value.trim()
         if is_statistic_id(s) { p.default_statistic = s.clone() }
+    } else if key == "toolbar-visible" {
+        p.toolbar_visible = parse_bool_value(value, p.toolbar_visible)
+    } else if key == "hemingway-mode" {
+        p.hemingway_mode = parse_bool_value(value, p.hemingway_mode)
+    } else if key == "code-mode" {
+        p.code_mode = parse_bool_value(value, p.code_mode)
+    } else if key == "recovery-in-preferences" {
+        p.recovery_in_preferences = parse_bool_value(value, p.recovery_in_preferences)
+    } else if key == "hemingway-toast-count" {
+        p.hemingway_toast_count = parse_u64_value(value, p.hemingway_toast_count)
     }
 }
 
@@ -221,6 +256,11 @@ pub fn serialize_prefs(p: Prefs) -> str {
     out.push("characters-per-line=${p.chars_per_line}\n")
     out.push("autohide-headerbar=${p.autohide_headerbar}\n")
     out.push("default-statistic=${p.default_statistic}\n")
+    out.push("toolbar-visible=${p.toolbar_visible}\n")
+    out.push("hemingway-mode=${p.hemingway_mode}\n")
+    out.push("code-mode=${p.code_mode}\n")
+    out.push("recovery-in-preferences=${p.recovery_in_preferences}\n")
+    out.push("hemingway-toast-count=${p.hemingway_toast_count}\n")
     out
 }
 
@@ -358,6 +398,7 @@ pub fn security_index(id: str) -> u64 {
 test "prefs_defaults_and_clamp" {
     let d = default_prefs()
     assert d.width == 1000u64
+    assert d.height == 600u64
     assert d.chars_per_line == 66u64
     assert d.scheme == "system"
     assert d.spellcheck
@@ -401,6 +442,11 @@ test "prefs_parse_roundtrip" {
     p.chars_per_line = 72u64
     p.autohide_headerbar = false
     p.default_statistic = "read_time"
+    p.toolbar_visible = true
+    p.hemingway_mode = true
+    p.code_mode = true
+    p.recovery_in_preferences = true
+    p.hemingway_toast_count = 2u64
     let text = serialize_prefs(p)
     let back = parse_prefs(text)
     assert back == p
@@ -417,8 +463,18 @@ test "prefs_parse_partial_and_bad_values" {
     // Character column is clamped to the supported 40..120 range.
     assert p.chars_per_line == 120u64
     // Missing keys keep defaults.
-    assert p.height == 720u64
+    assert p.height == 600u64
     assert p.security == "ask"
+    assert p.preview_mode == "full-width"
+    assert !p.toolbar_visible
+    assert !p.hemingway_mode
+    assert !p.code_mode
+    assert !p.recovery_in_preferences
+    assert p.hemingway_toast_count == 0u64
+    assert !is_narrow_layout(500i64)
+    assert is_narrow_layout(499i64)
+    assert !is_compact_bottom_width(420i64)
+    assert is_compact_bottom_width(419i64)
 }
 
 test "prefs_config_paths" {

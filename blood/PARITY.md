@@ -536,3 +536,102 @@ snapshot gaps from the previous notes.
   Ignore session-only.
 - Previously noted gaps owned by sibling passes remain (multi-window, bar
   auto-hide, statistics popover, remote-file metadata limits, etc.).
+
+## Toolbar/DnD/UI audit pass (fourth)
+
+- **Bottom toolbar toggle + persistence** (`02-ui-layout.md` §5,
+  `13-autohide.md` §3): the formatting row now starts collapsed by default
+  (`toolbar-visible` = false), lives inside a 250 ms slide-left revealer
+  wrapped in a horizontal scroller, and has a trailing chevron toggle that
+  flips `pan-end`/`pan-start`, updates its tooltip, shows the active state,
+  and persists `toolbar-visible` (merged/broadcast across windows). The
+  toggle remains visible at the left edge when the row is collapsed; hidden
+  Revealer children are unmapped after the slide so GTK does not keep their
+  natural width (which had also inflated window minimum widths).
+- **Narrow / compact layout** (`02-ui-layout.md` §1/§5,
+  `05-statistics.md` §3): below 500 px the header switches to the compact
+  variant (New, Open, preview toggle, main menu; Save/Save As/exports move
+  into the main menu, Layout and Find hide), preview is forced full-width,
+  and auto-hide is disabled. Below 420 px the toolbar switches to the
+  compact scrollable variant (extra buttons hidden, toggle hidden, row
+  shown) and the stats button uses the abbreviated label (`5 w`, `50/250 w`,
+  bare `H:MM:SS` for read time). Pure layout/stats-label helpers are tested.
+- **Header/menu/dialog audit**: header now has icon New/Open buttons, a
+  Save split button whose attached menu holds Save As/PDF/HTML/ODT/Advanced/
+  Copy HTML, a layout icon button with a check-marked modes popover, a Find
+  icon toggle, a main-menu icon, and a fullscreen-only exit button; the
+  title carries the folder subtitle and path tooltip. Added the missing
+  main-menu Open/Save/export items, tooltips on toolbar buttons, a 4x6 table
+  size picker (was 5x5; reference max is 4x6), and shortcuts-window entries
+  for Heading 4, Ctrl+N labeled New window, and F8 Code Mode. Recovery and
+  auto-hide preference changes now write the shared `griffel/settings.conf`.
+- **Settings / geometry keys** (`05-file-formats-and-persistence.md` §2):
+  corrected the default window height (600, was 720), default preview mode
+  (full-width, was half-width, including the parse fallback), and persisted
+  the previously missing `toolbar-visible`, `hemingway-mode`,
+  `code-mode`, `recovery-in-preferences` and `hemingway-toast-count` keys
+  alongside the shared geometry keys (`window-width`/`-height`/`-maximized`/
+  `-fullscreen`). Hemingway/Code Mode now restore at startup and broadcast
+  immediately to open windows; the Hemingway toast counter persists across
+  restarts.
+- **Drag and drop** (`03-behavior/01-editing.md` §3, acceptance A7):
+  dropped images/links now use the full URL-unquoted file name (including
+  extension) rather than the image caption stem, detect images through GIO
+  `standard::content-type` with an extension fallback, handle remote URLs
+  delivered in a `GdkFileList`, trim URL string drops, and select the
+  inserted label so typing replaces it. Pure markup helpers cover relative
+  vs absolute paths, spaces/unicode and percent-encoding.
+- **Preview / Peek / Spell polish** (`03-behavior/03-live-preview.md`,
+  `11-inline-previews.md`, edge cases §3):
+  - Preview conversion now uses the selected `input-format` flavor and shows
+    the native "Conversion failed" error page when Pandoc is missing or
+    fails (instead of silently substituting the fallback renderer); the
+    documented fallback renderer and its tests remain available for export.
+  - Fixed the merged `SLOT_PREVIEW_LOADED` mismatch (Blood 65 vs shim 67) and
+    restored owning-window context on load-finished, popover-closed and Peek
+    (context-menu/Ctrl+click) event emission, so preview frames actually
+    advance and Peek menus/popovers route to the right window.
+  - Full-width preview keeps both Paned children mapped and collapses the
+    editor via paned position 0, avoiding a GtkPaned zero-width measure
+    warning; a coalesced 50 ms frame tick pumps the Blood loop when idle or
+    unfocused so debounced stats/preview, geometry saves, autosave and
+    toast timeouts run reliably.
+  - Fixed `AdwToast` timeout units (Blood passes milliseconds, libadwaita
+    takes seconds), so toasts dismiss after ~2-4 s instead of hanging.
+  - Peek spinner is the plain spinner page (no "Rendering preview…" label),
+    and the spell context menu places Spelling Language before Check
+    Spelling, matching the reference order.
+
+## Verification (fourth pass)
+
+- `blood check`: ok.
+- `blood test --release`: **89/89 pass** (86 previous + 3 new pure tests for
+  compact/narrow preference helpers, compact statistics labels, and DnD
+  markup/label helpers, plus preview input-format mapping assertions).
+- `blood build griffel.main --release`: ok.
+- `blood lint`: only pre-existing advice/warnings (`needless_clone`,
+  `redundant_self_copy`); no errors.
+- Xvfb smoke (private HOME/XDG, `G_DEBUG=fatal-criticals`,
+  `GRIFFEL_DISABLE_SPELLCHECK=1`, `GDK_BACKEND=x11`, Wayland variables
+  unset, screenshots inspected): toolbar hidden by default with chevron at
+  bottom-left; click expands row with trailing chevron and writes
+  `toolbar-visible=true`; collapse hides row again; 480 px narrow compact
+  header; 400 px compact toolbar + abbreviated stats; restart restores
+  expanded toolbar and saved geometry (890x610 from a 900x620 request);
+  Ctrl+T writes and clears `hemingway-mode`; Ctrl+P renders the Pandoc
+  preview in full-width mode and toggles back cleanly; no GTK warnings.
+
+## Remaining gaps after fourth pass
+
+- Preview conversion still runs synchronously on the main loop (Pandoc
+  completion, no background conversion thread/cancellation), and the
+  built-in fallback renderer is no longer used for preview errors (only for
+  export/HTML helper paths).
+- Compact toolbar scrolls with a horizontal scroller rather than a bespoke
+  compact icon set; the chevron is hidden and the row is shown in compact
+  mode as specified, but the scroll affordance is subtle under overlay
+  scrollbars.
+- Reference tab bar/multi-tab-per-window remains unported; this port keeps
+  its per-window single-document model (multi-window parity).
+- True worker-thread highlighting/stats remains owned by the sibling
+  worker-parity pass and was intentionally left untouched.

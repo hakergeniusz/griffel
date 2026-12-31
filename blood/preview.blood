@@ -104,7 +104,7 @@ pub fn parse_preview_mode(s: str) -> PreviewMode {
         "half-width" => .HalfWidth,
         "half-height" => .HalfHeight,
         "windowed" => .Windowed,
-        _ => .HalfWidth,
+        _ => .FullWidth,
     }
 }
 
@@ -753,24 +753,38 @@ pub fn preview_page(fragment: str, dark: bool) -> str {
     "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"color-scheme\" content=\"${meta_color}\">\n<style>\n${preview_css(dark)}\n</style>\n</head>\n<body>\n${fragment}\n</body>\n</html>\n"
 }
 
-/// Run external Pandoc with the document on stdin. Returns `.None` when
-/// Pandoc is missing, fails, produces empty/invalid output, or times out.
-pub fn pandoc_fragment(text: str, restricted: bool) -> Option<str> needs { std.sys.Process } {
+/// Pandoc `--from` flavor for an input-format preference id and the
+/// restricted (raw HTML disabled) flag (`03-behavior/03-live-preview.md` §4).
+pub fn pandoc_format_for(input_format: str, restricted: bool) -> str {
+    let base = if input_format == "commonmark" { "commonmark" }
+        else if input_format == "gfm" { "gfm" }
+        else if input_format == "markdown_mmd" { "markdown_mmd" }
+        else if input_format == "markdown_strict" { "markdown_strict" }
+        else { "markdown" }
+    if !restricted { return base }
+    if base == "commonmark" || base == "gfm" {
+        "${base}-raw_html"
+    } else {
+        "${base}-raw_html-native_divs-native_spans-raw_attribute"
+    }
+}
+
+/// Run external Pandoc with the document on stdin. Returns the converted
+/// HTML fragment or a user-facing error string.
+pub fn pandoc_convert_result(text: str, restricted: bool, input_format: str) -> Result<str, str>
+needs { std.sys.Process } {
     let cmd = std.sys.command("pandoc")
     std.sys.arg(mut cmd, "--from")
-    let flavor = if restricted {
-        "markdown-raw_html-native_divs-native_spans-raw_attribute"
-    } else {
-        "markdown"
-    }
-    std.sys.arg(mut cmd, flavor)
+    std.sys.arg(mut cmd, pandoc_format_for(input_format, restricted))
     std.sys.arg(mut cmd, "--to")
     std.sys.arg(mut cmd, "html5")
     std.sys.arg(mut cmd, "--mathml")
     std.sys.arg(mut cmd, "--wrap=none")
-    std.sys.timeout(mut cmd, 10000000000u64)
+    std.sys.timeout(mut cmd, 30000000000u64)
     let child = try { std.sys.spawn_stdin(cmd)? } catch {
-        std.sys.IoError { .. } => { return .None }
+        std.sys.IoError { .. } => {
+            return .Err("The document converter (pandoc) is not installed. Install it to use the preview and export.")
+        }
     }
     let bytes = std.bytes.of_str(text)
     let wrote = try {
@@ -781,21 +795,47 @@ pub fn pandoc_fragment(text: str, restricted: bool) -> Option<str> needs { std.s
     }
     if !wrote {
         child.abort()
-        return .None
+        return .Err("conversion failed")
     }
     child.close_stdin()
     let out = try { child.close()? } catch {
-        std.sys.IoError { .. } => { return .None }
+        std.sys.IoError { .. } => { return .Err("conversion failed") }
     }
     match out.status {
         .Code { code } => {
             if code == 0u8 && !out.stdout.is_empty() {
-                .Some(out.stdout)
+                .Ok(out.stdout)
             } else {
-                .None
+                let lines = out.stderr.split("\n")
+                let first = if lines.len() > 0u64 { lines[0u64].trim().clone() } else { "" }
+                if first.is_empty() { .Err("conversion failed: unknown error") }
+                else { .Err("conversion failed: ${first}") }
             }
         }
-        _ => .None,
+        _ => .Err("conversion failed"),
+    }
+}
+
+/// Run external Pandoc with the document on stdin. Returns `.None` when
+/// Pandoc is missing, fails, produces empty/invalid output, or times out.
+pub fn pandoc_fragment(text: str, restricted: bool) -> Option<str> needs { std.sys.Process } {
+    match pandoc_convert_result(text, restricted, "markdown") {
+        .Ok(fragment) => .Some(fragment)
+        .Err(_) => .None,
+    }
+}
+
+/// Preview conversion result for the chosen input format and security level.
+pub fn render_preview_result(text: str, restricted: bool, scheme: str,
+                             system_dark: bool, input_format: str) -> Result<str, str>
+needs { std.sys.Process } {
+    let total_lines = text.split("\n").len()
+    match pandoc_convert_result(text, restricted, input_format) {
+        .Ok(fragment) => {
+            let page = preview_page_scheme(fragment, scheme, system_dark)
+            .Ok(page.replace("<body>", "<body data-total-lines=\"${total_lines}\">"))
+        }
+        .Err(msg) => .Err(msg),
     }
 }
 
@@ -901,13 +941,23 @@ test "preview_layout_modes" {
     assert parse_preview_mode("half-width") == .HalfWidth
     assert parse_preview_mode("half-height") == .HalfHeight
     assert parse_preview_mode("windowed") == .Windowed
-    assert parse_preview_mode("other") == .HalfWidth
+    assert parse_preview_mode("other") == .FullWidth
     assert preview_mode_name(.FullWidth) == "full-width"
     assert preview_mode_name(.HalfWidth) == "half-width"
     assert preview_mode_name(.HalfHeight) == "half-height"
     assert preview_mode_name(.Windowed) == "windowed"
     assert preview_window_title("") == "New File — Preview"
     assert preview_window_title("/home/u/doc.md") == "doc.md — Preview"
+}
+
+test "preview_input_formats" {
+    assert pandoc_format_for("markdown", false) == "markdown"
+    assert pandoc_format_for("gfm", false) == "gfm"
+    assert pandoc_format_for("commonmark", false) == "commonmark"
+    assert pandoc_format_for("markdown_mmd", false) == "markdown_mmd"
+    assert pandoc_format_for("markdown_strict", false) == "markdown_strict"
+    assert pandoc_format_for("markdown", true) == "markdown-raw_html-native_divs-native_spans-raw_attribute"
+    assert pandoc_format_for("gfm", true) == "gfm-raw_html"
 }
 
 test "preview_fallback_sourcepos_anchors" {
