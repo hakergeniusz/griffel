@@ -1,0 +1,260 @@
+/// Off-main-loop highlighting/statistics jobs for the persistent scan worker
+/// threads. The cache travels with the job and returns with its result, so the
+/// worker keeps incremental cache state without cloning it on the main thread;
+/// results carry a per-window generation so stale scans are rejected.
+namespace griffel
+
+/// Coalescing delays for the pull-event loop (reference uses 150 ms / 50 ms).
+pub const HIGHLIGHT_DEBOUNCE_MS: u64 = 140u64
+pub const STATS_DEBOUNCE_MS: u64 = 60u64
+
+pub struct HighlightJob {
+    pub ctx: u64 = 0u64
+    pub generation: u64 = 0u64
+    pub text: str = ""
+    pub code_mode: bool = false
+    pub cache: HighlightCache = HighlightCache.new()
+}
+
+pub struct HighlightResult {
+    pub ctx: u64 = 0u64
+    pub generation: u64 = 0u64
+    pub cache: HighlightCache = HighlightCache.new()
+    pub ranges: Vec<(u64, u64)> = []
+}
+
+pub struct StatsJob {
+    pub ctx: u64 = 0u64
+    pub generation: u64 = 0u64
+    pub text: str = ""
+    pub selection: str = ""
+    pub has_selection: bool = false
+    pub cache: StatsCache = StatsCache.new()
+}
+
+pub struct StatsResult {
+    pub ctx: u64 = 0u64
+    pub generation: u64 = 0u64
+    pub cache: StatsCache = StatsCache.new()
+    pub total: Stats = Stats {}
+    pub selected: Stats = Stats {}
+    pub has_selection: bool = false
+}
+
+/// True when a result was produced for the window's current generation.
+pub fn scan_result_is_current(current_generation: u64, result_generation: u64) -> bool {
+    current_generation == result_generation
+}
+
+/// True when a debounced dirty scan is due and no job is currently in flight.
+priv fn scan_should_dispatch(dirty: bool, inflight: bool, due_ms: u64, now_ms: u64) -> bool {
+    dirty && !inflight && now_ms >= due_ms
+}
+
+pub fn run_highlight_job(move job: HighlightJob) -> HighlightResult {
+    let ranges = highlight_cache_update(mut job.cache, job.text, job.code_mode)
+    HighlightResult {
+        ctx: job.ctx,
+        generation: job.generation,
+        cache: job.cache,
+        ranges: ranges,
+    }
+}
+
+pub fn run_stats_job(move job: StatsJob) -> StatsResult {
+    let total = stats_cache_update(mut job.cache, job.text)
+    let selected = if job.has_selection {
+        compute(job.selection)
+    } else {
+        Stats {}
+    }
+    StatsResult {
+        ctx: job.ctx,
+        generation: job.generation,
+        cache: job.cache,
+        total: total,
+        selected: selected,
+        has_selection: job.has_selection,
+    }
+}
+
+// ---- Tests ---------------------------------------------------------------
+
+test "scan_dispatch_gate_respects_debounce_and_inflight" {
+    assert HIGHLIGHT_DEBOUNCE_MS == 140u64
+    assert STATS_DEBOUNCE_MS == 60u64
+    assert !scan_should_dispatch(false, false, 0u64, 100u64)
+    assert !scan_should_dispatch(true, true, 0u64, 100u64)
+    assert !scan_should_dispatch(true, false, 150u64, 149u64)
+    assert scan_should_dispatch(true, false, 150u64, 150u64)
+}
+
+test "scan_worker_preserves_order_cache_and_rejects_stale_results" {
+    provide { std.tasks.PoolTasks } {
+        let jobs = std.sync.Channel.unbounded<HighlightJob>()
+        let results = std.sync.Channel.unbounded<HighlightResult>()
+        let (r1_ctx, r1_gen, r2, r3) = scope {
+            let worker = fork {
+                loop {
+                    let job = try { jobs.recv()? } catch {
+                        std.sync.ChannelClosed { .. } => break
+                    }
+                    let _ = results.send(run_highlight_job(move job))
+                }
+            }
+            let a = "# Title\n\npara **bold**\n"
+            let _ = jobs.try_send(HighlightJob {
+                ctx: 3u64,
+                generation: 1u64,
+                text: a,
+                code_mode: false,
+                cache: HighlightCache.new(),
+            })
+            let r1 = try { results.recv()? } catch {
+                std.sync.ChannelClosed { .. } => HighlightResult {}
+            }
+            let r1_ctx = r1.ctx
+            let r1_gen = r1.generation
+            let r1_ranges = r1.ranges
+            let r1_cache = r1.cache
+            assert r1_ctx == 3u64 && r1_gen == 1u64
+            assert r1_ranges == [(0u64, 3u64)]
+
+            let b = "# Title\n\npara **BOLD**\n"
+            let _ = jobs.try_send(HighlightJob {
+                ctx: 3u64,
+                generation: 2u64,
+                text: b,
+                code_mode: false,
+                cache: r1_cache,
+            })
+            let r2 = try { results.recv()? } catch {
+                std.sync.ChannelClosed { .. } => HighlightResult {}
+            }
+            let r2_gen = r2.generation
+            let r2_ranges = r2.ranges
+            // Same line count with one edited line: the carried cache keeps
+            // lines 0-1 and only re-processes line 2.
+            assert r2_gen == 2u64
+            assert r2_ranges == [(2u64, 2u64)]
+            assert scan_result_is_current(2u64, r2_gen)
+            assert !scan_result_is_current(3u64, r2_gen)
+
+            // A second window's job is processed in FIFO order after the first.
+            let c = "## Other\n"
+            let _ = jobs.try_send(HighlightJob {
+                ctx: 4u64,
+                generation: 7u64,
+                text: c,
+                code_mode: false,
+                cache: HighlightCache.new(),
+            })
+            let r3 = try { results.recv()? } catch {
+                std.sync.ChannelClosed { .. } => HighlightResult {}
+            }
+            std.sync.Channel.close(jobs)
+            let _ = std.tasks.Task.join(move worker)
+            (r1_ctx, r1_gen, r2, r3)
+        }
+        // The returned cache matches a fresh full scan of the edited text.
+        let b = "# Title\n\npara **BOLD**\n"
+        let cached = highlight_cache_spans(r2.cache, b)
+        let full = scan(b, false)
+        assert cached.len() == full.len()
+        let i = 0u64
+        while i < cached.len() {
+            assert cached[i].kind == full[i].kind
+            assert cached[i].start == full[i].start
+            assert cached[i].end == full[i].end
+            i += 1u64
+        }
+        assert r3.ctx == 4u64 && r3.generation == 7u64
+        std.sync.Channel.close(results)
+        let _ = std.sync.Channel.into_vec<HighlightResult>(move results)
+        let _ = std.sync.Channel.into_vec<HighlightJob>(move jobs)
+    }
+}
+
+test "stats_worker_cache_selection_and_stale_result_rejection" {
+    provide { std.tasks.PoolTasks } {
+        let jobs = std.sync.Channel.unbounded<StatsJob>()
+        let results = std.sync.Channel.unbounded<StatsResult>()
+        let (r1_ctx, r1_gen, r1_words, r1_chars, r1_has_sel, r1_sel_words, r2, r3) = scope {
+            let worker = fork {
+                loop {
+                    let job = try { jobs.recv()? } catch {
+                        std.sync.ChannelClosed { .. } => break
+                    }
+                    let _ = results.send(run_stats_job(move job))
+                }
+            }
+            let text = "# Hello\n\nThis is **bold** text.\n"
+            let selected = "**bold** text."
+            let _ = jobs.try_send(StatsJob {
+                ctx: 2u64,
+                generation: 10u64,
+                text: text,
+                selection: selected,
+                has_selection: true,
+                cache: StatsCache.new(),
+            })
+            let r1 = try { results.recv()? } catch {
+                std.sync.ChannelClosed { .. } => StatsResult {}
+            }
+            let r1_ctx = r1.ctx
+            let r1_gen = r1.generation
+            let r1_words = r1.total.words
+            let r1_chars = r1.total.characters
+            let r1_has_sel = r1.has_selection
+            let r1_sel_words = r1.selected.words
+
+            let edited = "# Hello\n\nThis is **BOLD** text.\n"
+            let _ = jobs.try_send(StatsJob {
+                ctx: 2u64,
+                generation: 11u64,
+                text: edited,
+                selection: "",
+                has_selection: false,
+                cache: r1.cache,
+            })
+            let r2 = try { results.recv()? } catch {
+                std.sync.ChannelClosed { .. } => StatsResult {}
+            }
+            // FIFO order across windows.
+            let _ = jobs.try_send(StatsJob {
+                ctx: 5u64,
+                generation: 21u64,
+                text: "Second window.",
+                selection: "",
+                has_selection: false,
+                cache: StatsCache.new(),
+            })
+            let r3 = try { results.recv()? } catch {
+                std.sync.ChannelClosed { .. } => StatsResult {}
+            }
+            std.sync.Channel.close(jobs)
+            let _ = std.tasks.Task.join(move worker)
+            (r1_ctx, r1_gen, r1_words, r1_chars, r1_has_sel, r1_sel_words, r2, r3)
+        }
+        let text = "# Hello\n\nThis is **bold** text.\n"
+        let full = compute(text)
+        let sel = compute("**bold** text.")
+        assert r1_ctx == 2u64 && r1_gen == 10u64
+        assert r1_words == full.words
+        assert r1_chars == full.characters
+        assert r1_has_sel && r1_sel_words == sel.words
+
+        let edited = "# Hello\n\nThis is **BOLD** text.\n"
+        let edited_full = compute(edited)
+        assert r2.total.words == edited_full.words
+        assert r2.total.tokens == edited_full.tokens
+        assert r2.total.sentences == edited_full.sentences
+        assert !r2.has_selection
+        assert scan_result_is_current(11u64, r2.generation)
+        assert !scan_result_is_current(12u64, r2.generation)
+        assert r3.ctx == 5u64 && r3.generation == 21u64
+        std.sync.Channel.close(results)
+        let _ = std.sync.Channel.into_vec<StatsResult>(move results)
+        let _ = std.sync.Channel.into_vec<StatsJob>(move jobs)
+    }
+}

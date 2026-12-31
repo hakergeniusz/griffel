@@ -131,8 +131,12 @@ struct AppState {
     /// Debounced highlight/stats scheduling (reference uses 150/50 ms).
     highlight_dirty: bool = false
     highlight_due_ms: u64 = 0u64
+    hl_version: u64 = 0u64
+    hl_inflight: bool = false
     stats_dirty: bool = false
     stats_due_ms: u64 = 0u64
+    stats_version: u64 = 0u64
+    stats_inflight: bool = false
     /// Recovery review dialog + its dynamic row container.
     recovery_dialog: u64 = 0u64
     recovery_box: u64 = 0u64
@@ -213,26 +217,29 @@ priv fn make_title(path: str, dirty: bool) -> str {
     }
 }
 
-/// Recompute the bottom-bar statistic button label, including the active
-/// selection "X of Y Name" form (`03-behavior/05-statistics.md`).
-priv fn update_status(h: Handles, st: AppState) needs { Shim, std.sys.Env } {
-    if h.stats_btn == 0u64 { return }
-    let text = get_text(h.buf)
-    let total = compute(text.clone())
-    let (s, e, _c) = buffer_sel(h.buf)
-    let selected: Option<Stats> = if e > s { .Some(compute(char_slice(text, s, e))) } else { .None }
-    let label = stat_label_for(st.prefs.default_statistic.clone(), total, selected)
-    menu_button_set_label_s(h.stats_btn, label)
+/// Schedule a statistics refresh; the scan itself runs on the persistent
+/// stats worker and returns a generation-tagged result.
+priv fn request_stats(mut st: AppState, delay_ms: u64) needs { Shim } {
+    st.stats_version += 1u64
+    st.stats_dirty = true
+    st.stats_due_ms = Shim.monotonic_ms() + delay_ms
+    if delay_ms > 0u64 { wake_after_ms_s(delay_ms) }
 }
 
-priv fn update_status_cached(h: Handles, mut st: AppState) needs { Shim, std.sys.Env } {
+/// Schedule a highlighting refresh; the incremental line-cache scan runs on
+/// the persistent highlight worker.
+priv fn request_highlight(mut st: AppState, delay_ms: u64) needs { Shim } {
+    st.hl_version += 1u64
+    st.highlight_dirty = true
+    st.highlight_due_ms = Shim.monotonic_ms() + delay_ms
+    if delay_ms > 0u64 { wake_after_ms_s(delay_ms) }
+}
+
+/// Recompute the bottom-bar statistic button label, including the active
+/// selection "X of Y Name" form (`03-behavior/05-statistics.md`).
+priv fn update_status(h: Handles, mut st: AppState) needs { Shim } {
     if h.stats_btn == 0u64 { return }
-    let text = get_text(h.buf)
-    let total = stats_cache_update(mut st.stats_cache, text.clone())
-    let (s, e, _c) = buffer_sel(h.buf)
-    let selected: Option<Stats> = if e > s { .Some(compute(char_slice(text, s, e))) } else { .None }
-    let label = stat_label_for(st.prefs.default_statistic.clone(), total, selected)
-    menu_button_set_label_s(h.stats_btn, label)
+    request_stats(mut st, 0u64)
 }
 
 /// Rebuild the statistics popover rows with a marker on the current default.
@@ -264,9 +271,11 @@ priv fn apply_code_mode(h: Handles, mut st: AppState, on: bool) needs { Shim } {
     st.code_mode = on
     Shim.widget_set_action_active(h.code_btn, if on { 1i32 } else { 0i32 })
     Shim.source_view_set_options(h.view, if on { 1i32 } else { 0i32 }, 0i32, 80i32, 4i32, 0i32)
-    let text = get_text(h.buf)
-    update_highlight(h, mut st, text, on)
-    if st.focus_active { update_focus(h, text) }
+    request_highlight(mut st, 0u64)
+    if st.focus_active {
+        let text = get_text(h.buf)
+        update_focus(h, text)
+    }
 }
 
 priv fn char_to_byte_index(text: str, target_char: u64) -> u64 {
@@ -325,14 +334,79 @@ priv fn tag_highlight_line(h: Handles, st: AppState, line: u64) needs { Shim } {
     }
 }
 
-priv fn update_highlight(h: Handles, mut st: AppState, text: str, code_mode: bool) needs { Shim } {
-    let ranges = highlight_cache_update(mut st.hl_cache, text, code_mode)
-    for r in ranges {
-        let (first, last) = r
-        let line = first
-        while line <= last && line < st.hl_cache.entries.len() {
-            tag_highlight_line(h, st, line)
-            line += 1u64
+/// Adopt one highlight worker result: always keep the returned incremental
+/// cache, but only re-tag the buffer when the generation still matches.
+priv fn apply_highlight_result(h: Handles, mut st: AppState, move res: HighlightResult) needs { Shim } {
+    st.hl_inflight = false
+    let generation = res.generation
+    let ranges = res.ranges
+    let cache = res.cache
+    st.hl_cache = cache
+    if scan_result_is_current(st.hl_version, generation) {
+        st.highlight_dirty = false
+        for r in ranges {
+            let (first, last) = r
+            let line = first
+            while line <= last && line < st.hl_cache.entries.len() {
+                tag_highlight_line(h, st, line)
+                line += 1u64
+            }
+        }
+    } else {
+        st.highlight_dirty = true
+    }
+}
+
+/// Adopt one statistics worker result; stale generations refresh the cache
+/// but do not touch the status label.
+priv fn apply_stats_result(h: Handles, mut st: AppState, move res: StatsResult) needs { Shim, std.sys.Env } {
+    st.stats_inflight = false
+    let generation = res.generation
+    let total = res.total
+    let selected = res.selected
+    let has_selection = res.has_selection
+    let cache = res.cache
+    st.stats_cache = cache
+    if scan_result_is_current(st.stats_version, generation) {
+        st.stats_dirty = false
+        if h.stats_btn != 0u64 {
+            let selected_opt: Option<Stats> = if has_selection { .Some(selected) } else { .None }
+            let label = stat_label_for(st.prefs.default_statistic, total, selected_opt)
+            menu_button_set_label_s(h.stats_btn, label)
+        }
+    } else {
+        st.stats_dirty = true
+    }
+}
+
+priv fn drain_scan_results(hs: Vec<Handles>, mut ss: Vec<AppState>,
+                           hl_results: std.sync.Channel<HighlightResult>,
+                           st_results: std.sync.Channel<StatsResult>)
+needs { Shim, std.sys.Env } {
+    loop {
+        let res = match hl_results.try_recv() {
+            .Ok(r) => r,
+            .Err(_) => break,
+        }
+        let ctx = res.ctx
+        if ctx >= 1u64 && ctx <= ss.len() {
+            let idx = ctx - 1u64
+            if !ss[idx].closed && ss[idx].hl_inflight {
+                apply_highlight_result(hs[idx], mut ss[idx], move res)
+            }
+        }
+    }
+    loop {
+        let res = match st_results.try_recv() {
+            .Ok(r) => r,
+            .Err(_) => break,
+        }
+        let ctx = res.ctx
+        if ctx >= 1u64 && ctx <= ss.len() {
+            let idx = ctx - 1u64
+            if !ss[idx].closed && ss[idx].stats_inflight {
+                apply_stats_result(hs[idx], mut ss[idx], move res)
+            }
         }
     }
 }
@@ -465,14 +539,16 @@ priv fn open_path(h: Handles, mut st: AppState, path: str) needs { Shim, std.sys
             Shim.revealer_set_reveal_child(h.recovery_bar, 0i32)
             Shim.revealer_set_reveal_child(h.file_bar, 0i32)
             update_title(h, st)
-            update_status(h, st)
+            update_status(h, mut st)
             let want_code = st.code_mode_pref || is_code_file_path(path.clone())
             if want_code != st.code_mode {
                 apply_code_mode(h, mut st, want_code)
             } else {
-                let loaded = get_text(h.buf)
-                update_highlight(h, mut st, loaded, st.code_mode)
-                if st.focus_active { update_focus(h, loaded) }
+                request_highlight(mut st, 0u64)
+                if st.focus_active {
+                    let loaded = get_text(h.buf)
+                    update_focus(h, loaded)
+                }
             }
             // Per-file spell language, then monitor external changes.
             sync_file_spell_language(h, mut st, path.clone())
@@ -493,8 +569,8 @@ priv fn open_path(h: Handles, mut st: AppState, path: str) needs { Shim, std.sys
 }
 
 priv fn buffer_sel(buf: u64) -> (u64, u64, u64) needs { Shim } {
-    let text = get_text(buf)
-    let len = char_count_of(text)
+    let raw_len = Shim.buffer_get_char_count(buf)
+    let len = if raw_len < 0i32 { 0u64 } else { raw_len.to_u64() }
     let si = Shim.buffer_get_selection_start(buf)
     let ei = Shim.buffer_get_selection_end(buf)
     let ci = Shim.buffer_get_cursor(buf)
@@ -507,14 +583,14 @@ priv fn buffer_sel(buf: u64) -> (u64, u64, u64) needs { Shim } {
     (s, e, c)
 }
 
-priv fn apply_format_edit(h: Handles, st: AppState, edit: FormatEdit) needs { Shim, std.sys.Env } {
+priv fn apply_format_edit(h: Handles, mut st: AppState, edit: FormatEdit) needs { Shim, std.sys.Env } {
     let _ = buffer_replace_range_s(h.buf, edit.start.to_i32(), edit.end.to_i32(), edit.replacement.clone())
     if edit.sel_end > edit.sel_start {
         Shim.buffer_select_range(h.buf, edit.sel_start.to_i32(), edit.sel_end.to_i32())
     } else {
         Shim.buffer_set_cursor(h.buf, edit.sel_start.to_i32())
     }
-    update_status(h, st)
+    update_status(h, mut st)
     Shim.widget_grab_focus(h.view)
 }
 
@@ -535,14 +611,14 @@ priv fn complete_image_insert(h: Handles, mut st: AppState, path: str) needs { S
     let edit = image_command(text, st.pending_image_start, st.pending_image_end, path,
                              st.current_path.clone(), st.pending_image_caption.clone())
     st.pending_image_caption = ""
-    apply_format_edit(h, st, edit)
+    apply_format_edit(h, mut st, edit)
 }
 
-priv fn apply_heading_level(h: Handles, st: AppState, level: u64) needs { Shim, std.sys.Env } {
+priv fn apply_heading_level(h: Handles, mut st: AppState, level: u64) needs { Shim, std.sys.Env } {
     let text = get_text(h.buf)
     let (ss, se, cur) = buffer_sel(h.buf)
     let edit = heading_level_command(text, ss, se, cur, level)
-    apply_format_edit(h, st, edit)
+    apply_format_edit(h, mut st, edit)
 }
 
 priv fn run_format_command(h: Handles, mut st: AppState, action: str) needs { Shim, std.sys.Env } {
@@ -580,14 +656,14 @@ priv fn run_format_command(h: Handles, mut st: AppState, action: str) needs { Sh
     } else {
         FormatEdit { start: ss, end: se, replacement: char_slice(text, ss, se), sel_start: ss, sel_end: se }
     }
-    apply_format_edit(h, st, edit)
+    apply_format_edit(h, mut st, edit)
 }
 
-priv fn apply_table_size(h: Handles, st: AppState, rows: u64, cols: u64) needs { Shim, std.sys.Env } {
+priv fn apply_table_size(h: Handles, mut st: AppState, rows: u64, cols: u64) needs { Shim, std.sys.Env } {
     let text = get_text(h.buf)
     let (ss, se, _) = buffer_sel(h.buf)
     let edit = table_edit(text, ss, se, rows, cols, 66u64)
-    apply_format_edit(h, st, edit)
+    apply_format_edit(h, mut st, edit)
 }
 
 // ---- Search & replace UI -------------------------------------------------
@@ -1108,12 +1184,12 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
     Shim.revealer_set_reveal_child(h.recovery_bar, 1i32)
     reveal_bars(h, mut st)
     update_title(h, st)
-    update_status(h, st)
+    update_status(h, mut st)
     let want_code = st.code_mode_pref || is_code_file_path(flow.path.clone())
     if want_code != st.code_mode {
         apply_code_mode(h, mut st, want_code)
     } else {
-        update_highlight(h, mut st, text.clone(), st.code_mode)
+        request_highlight(mut st, 0u64)
         if st.focus_active { update_focus(h, text.clone()) }
     }
     sync_file_spell_language(h, mut st, flow.path.clone())
@@ -1257,10 +1333,12 @@ priv fn reset_document(h: Handles, mut st: AppState) needs { Shim, std.sys.Fs, s
         apply_code_mode(h, mut st, false)
     }
     update_title(h, st)
-    update_status(h, st)
-    let text = get_text(h.buf)
-    update_highlight(h, mut st, text, st.code_mode)
-    if st.focus_active { update_focus(h, text) }
+    update_status(h, mut st)
+    request_highlight(mut st, 0u64)
+    if st.focus_active {
+        let text = get_text(h.buf)
+        update_focus(h, text)
+    }
     if st.preview_visible {
         st.preview_dirty = true
         st.last_preview_ms = 0u64
@@ -1750,7 +1828,7 @@ priv fn handle_key(h: Handles, mut st: AppState, action: i64, text: str) needs {
     } else if action == 34i64 {
         run_format_command(h, mut st, "fmt_bullet")
     } else if action >= 50i64 && action <= 55i64 {
-        apply_heading_level(h, st, (action - 49i64).to_u64())
+        apply_heading_level(h, mut st, (action - 49i64).to_u64())
     } else if action == 60i64 {
         // Ctrl+, opens Preferences (`04-keyboard-shortcuts.md`), which holds
         // the auto-hide switch; recoveries stay on the Recoveries button and
@@ -1769,11 +1847,8 @@ priv fn handle_text_changed(h: Handles, mut st: AppState) needs { Shim } {
     update_title(h, st)
     // Coalesce the expensive full-document scans (reference: highlight 150 ms,
     // stats 50 ms after the last edit) so fast typing never re-scans per key.
-    let now = Shim.monotonic_ms()
-    st.stats_dirty = true
-    st.stats_due_ms = now + 60u64
-    st.highlight_dirty = true
-    st.highlight_due_ms = now + 140u64
+    request_stats(mut st, STATS_DEBOUNCE_MS)
+    request_highlight(mut st, HIGHLIGHT_DEBOUNCE_MS)
     if st.focus_active {
         let focus_text = get_text(h.buf)
         update_focus(h, focus_text)
@@ -1858,7 +1933,7 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
                     std.Overflow { .. } => 0u64
                 }
                 if rows >= 1u64 && cols >= 1u64 && rows <= 5u64 && cols <= 5u64 {
-                    apply_table_size(h, st, rows, cols)
+                    apply_table_size(h, mut st, rows, cols)
                 }
             }
         } else if text == "new" {
@@ -1873,7 +1948,7 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
                 st.prefs_dirty = true
                 Shim.popover_popdown(h.stats_pop)
                 rebuild_stats_popover(h, st)
-                update_status(h, st)
+                update_status(h, mut st)
                 Shim.widget_grab_focus(h.view)
             }
         } else if text == "open" {
@@ -1916,10 +1991,10 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
             file_dialog_at_s(h.win, 1i32, "Save Markdown As", initial, doc_folder(st.current_path.clone()), SLOT_FILE_SAVE_AS)
         } else if text == "undo" {
             let _ = Shim.buffer_undo(h.buf)
-            update_status(h, st)
+            update_status(h, mut st)
         } else if text == "redo" {
             let _ = Shim.buffer_redo(h.buf)
-            update_status(h, st)
+            update_status(h, mut st)
         } else if text == "preview" {
             if st.preview_visible {
                 st.preview_dirty = true
@@ -2156,7 +2231,7 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
         if st.search_visible {
             refresh_search(h, mut st, false)
         }
-        update_status(h, st)
+        update_status(h, mut st)
     } else if ev.kind == gobject.EV_PRESS && ev.slot == SLOT_KEY {
         handle_key(h, mut st, ev.a, text.clone())
     } else if ev.kind == gobject.EV_FILE_CHOSEN {
@@ -2731,10 +2806,12 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
     Shim.revealer_set_reveal_child(h.recovery_bar, 0i32)
     if st.search_visible { close_search(h, mut st) }
     update_title(h, st)
-    update_status(h, st)
-    let text = get_text(h.buf)
-    update_highlight(h, mut st, text, st.code_mode)
-    if st.focus_active { update_focus(h, text) }
+    update_status(h, mut st)
+    request_highlight(mut st, 0u64)
+    if st.focus_active {
+        let text = get_text(h.buf)
+        update_focus(h, text)
+    }
     if st.preview_visible {
         st.preview_dirty = true
         st.last_preview_ms = 0u64
@@ -2770,7 +2847,7 @@ needs { Shim, std.sys.Env } {
         let url = text.trim()
         if !url.is_empty() {
             let _ = insert_at_selection(h.buf, "[web page](${url})")
-            update_status(h, st)
+            update_status(h, mut st)
         }
         return
     }
@@ -2792,7 +2869,7 @@ needs { Shim, std.sys.Env } {
     }
     if !insertion.is_empty() {
         let _ = insert_at_selection(h.buf, insertion)
-        update_status(h, st)
+        update_status(h, mut st)
     }
 }
 
@@ -2949,7 +3026,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         reveal_bars(h, mut st)
     }
     if st.prefs.default_statistic != old_stat {
-        update_status(h, st)
+        update_status(h, mut st)
         rebuild_stats_popover(h, st)
     }
 }
@@ -3478,7 +3555,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         st.saved_max = st.prefs.maximized
         st.saved_full = st.prefs.fullscreen
         update_title(h, st)
-        update_status(h, st)
+        update_status(h, mut st)
         rebuild_stats_popover(h, st)
 
         // Restore persisted appearance and window state before the first
@@ -3491,7 +3568,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
     }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { Shim, gobject.Sys } {
+    provide { Shim, gobject.Sys, ScanWake, std.tasks.PoolTasks } {
         let app = app_new_s(APP_ID)
         if app == 0u64 {
             std.sys.Stdio.eprintln("griffel: failed to create application")
@@ -3522,6 +3599,29 @@ pub fn main() -> u8 needs { std.sys.Host } {
             return 0u8
         }
         Shim.app_activate(app)
+        let hl_jobs = std.sync.Channel.unbounded<HighlightJob>()
+        let hl_results = std.sync.Channel.unbounded<HighlightResult>()
+        let st_jobs = std.sync.Channel.unbounded<StatsJob>()
+        let st_results = std.sync.Channel.unbounded<StatsResult>()
+        let exit_code: u8 = scope {
+        let hl_worker = fork {
+            loop {
+                let job = try { hl_jobs.recv()? } catch {
+                    std.sync.ChannelClosed { .. } => break
+                }
+                let _ = hl_results.send(run_highlight_job(move job))
+                ScanWake.wake()
+            }
+        }
+        let st_worker = fork {
+            loop {
+                let job = try { st_jobs.recv()? } catch {
+                    std.sync.ChannelClosed { .. } => break
+                }
+                let _ = st_results.send(run_stats_job(move job))
+                ScanWake.wake()
+            }
+        }
         let prefs = load_prefs_host()
         let (h0, st0) = create_window(app, 1u64, prefs)
         let hs: Vec<Handles> = []
@@ -3673,19 +3773,69 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 }
             }
 
+            drain_scan_results(hs, mut ss, hl_results, st_results)
             let now = Shim.monotonic_ms()
             let wi = 0u64
             while wi < hs.len() {
                 if ss[wi].closed { wi += 1u64; continue }
                 let h = hs[wi]
-                if ss[wi].highlight_dirty && now >= ss[wi].highlight_due_ms {
-                    ss[wi].highlight_dirty = false
+                if scan_should_dispatch(ss[wi].highlight_dirty, ss[wi].hl_inflight,
+                                        ss[wi].highlight_due_ms, now) {
                     let hl_text = get_text(h.buf)
-                    update_highlight(h, mut ss[wi], hl_text, ss[wi].code_mode)
+                    let cache = std.mem.replace<HighlightCache>(mut ss[wi].hl_cache, HighlightCache.new())
+                    let job = HighlightJob {
+                        ctx: h.ctx,
+                        generation: ss[wi].hl_version,
+                        text: hl_text,
+                        code_mode: ss[wi].code_mode,
+                        cache: cache,
+                    }
+                    let sent = hl_jobs.try_send(move job)
+                    match sent {
+                        .Ok(_) => {
+                            ss[wi].hl_inflight = true
+                            ss[wi].highlight_dirty = false
+                        }
+                        .Err(err) => {
+                            let item = match err {
+                                .Full { item } => item,
+                                .Closed { item } => item,
+                            }
+                            ss[wi].hl_cache = item.cache
+                            ss[wi].highlight_dirty = true
+                        }
+                    }
                 }
-                if ss[wi].stats_dirty && now >= ss[wi].stats_due_ms {
-                    ss[wi].stats_dirty = false
-                    update_status_cached(h, mut ss[wi])
+                if scan_should_dispatch(ss[wi].stats_dirty, ss[wi].stats_inflight,
+                                        ss[wi].stats_due_ms, now) {
+                    let text = get_text(h.buf)
+                    let (s, e, _c) = buffer_sel(h.buf)
+                    let has_selection = e > s
+                    let selection = if has_selection { char_slice(text, s, e) } else { "" }
+                    let cache = std.mem.replace<StatsCache>(mut ss[wi].stats_cache, StatsCache.new())
+                    let job = StatsJob {
+                        ctx: h.ctx,
+                        generation: ss[wi].stats_version,
+                        text: text,
+                        selection: selection,
+                        has_selection: has_selection,
+                        cache: cache,
+                    }
+                    let sent = st_jobs.try_send(move job)
+                    match sent {
+                        .Ok(_) => {
+                            ss[wi].stats_inflight = true
+                            ss[wi].stats_dirty = false
+                        }
+                        .Err(err) => {
+                            let item = match err {
+                                .Full { item } => item,
+                                .Closed { item } => item,
+                            }
+                            ss[wi].stats_cache = item.cache
+                            ss[wi].stats_dirty = true
+                        }
+                    }
                 }
                 if ss[wi].peek_pop != 0u64 && ss[wi].peek_spinner_due_ms != 0u64 && now >= ss[wi].peek_spinner_due_ms {
                     let due_ms = ss[wi].peek_spinner_due_ms
@@ -3739,7 +3889,22 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 wi += 1u64
             }
         }
+        // Safe shutdown: close the job channels so both workers leave their
+        // receive loop, join them, then drain/release every channel.
+        std.sync.Channel.close(hl_jobs)
+        std.sync.Channel.close(st_jobs)
+        let _ = std.tasks.Task.join(move hl_worker)
+        let _ = std.tasks.Task.join(move st_worker)
+        0u8
+        }
+        std.sync.Channel.close(hl_results)
+        let _ = std.sync.Channel.into_vec<HighlightResult>(move hl_results)
+        std.sync.Channel.close(st_results)
+        let _ = std.sync.Channel.into_vec<StatsResult>(move st_results)
+        let _ = std.sync.Channel.into_vec<HighlightJob>(move hl_jobs)
+        let _ = std.sync.Channel.into_vec<StatsJob>(move st_jobs)
         Shim.app_release(app)
+        return exit_code
     }
     0u8
 }

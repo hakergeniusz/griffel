@@ -467,16 +467,67 @@ snapshot gaps from the previous notes.
   still needs `windowraise` because the no-WM Xvfb stack order leaves the
   modeless auxiliary window behind the main window initially.
 
-## Remaining gaps after third pass
+## Worker-thread scanning pass (`feat/griffel-worker-parity`)
 
-- **True worker-thread highlighting/stats**: the incremental per-line caches
-  and debounced incremental re-tagging are implemented, but the scans still
-  run on the main loop. Moving them to a persistent OS worker thread with
-  stale-result rejection requires restructuring the pull-event UI loop
-  around long-lived linear `Channel`/`Task` handles; this was left
-  cooperative rather than risking UI regressions. (Peek dictionary lookup
-  does run on a real pthread, and Pandoc conversion remains the only other
-  heavy main-loop call.)
+- **Persistent scan workers** (`scans.blood`, `main.blood`, `shim.blood`,
+  `shim/griffel_shim.c`): highlighting and statistics now run on two
+  long-lived `std.tasks.PoolTasks` worker tasks (one per scan kind) over
+  unbounded `std.sync.Channel` job/result queues created for the whole
+  application event loop. Each job carries the window context, a per-window
+  generation, the document text, code mode/selection, and the incremental
+  `HighlightCache`/`StatsCache` (moved out with `std.mem.replace`, never
+  cloned on the main thread). The worker returns the updated cache plus
+  changed line ranges/totals; the main loop only marshals text and applies
+  returned line tags/labels. Results wake the blocking GLib pull loop through
+  a thread-safe `EV_WAKE` (`gr_scan_wake`), and debounce requests schedule a
+  GLib one-shot wake (`gr_wake_after_ms`).
+- **Stale-result rejection and ordering**: every edit/code-mode/open/status
+  request bumps the window's scan version; `drain_scan_results` checks
+  `scan_result_is_current` before applying tags or the stats label. Stale
+  results still hand back their incremental cache (which is valid for the
+  older text and is revalidated per-line by hash/state on the next scan),
+  are dropped without touching UI, and leave the window dirty for the latest
+  generation. Per-window single-flight dispatch (`hl_inflight`/
+  `stats_inflight`) coalesces rapid edits, bounds queued work, and preserves
+  result order per window and FIFO worker order.
+- **Debounce/timing**: editing coalesces highlights at 140 ms and stats at
+  60 ms (reference 150/50 ms), now with an explicit main-context wake at the
+  due time instead of relying on incidental GTK timers. Selection/cursor
+  changes still refresh the `X of Y` label through the stats worker; the
+  selection slice is computed on the worker. `buffer_sel` no longer copies
+  the whole document on every cursor event (uses GTK's char count).
+- **Safe shutdown**: after the last window closes, the main loop closes the
+  job channels, joins both worker tasks, closes/drains both result channels
+  and consumes all four linear `Channel` handles before `app_release`.
+- **Tests**: `scans.blood` adds 3 pure/native tests (total **89/89**):
+  debounce/dispatch gating, highlight worker FIFO order + incremental cache
+  reuse/parity + stale generation check, and stats worker cache/selection +
+  stale result rejection + cross-window order.
+- **Verification**: `blood check`: ok. `blood test --release`: **89/89
+  pass** (86 previous + 3 new). `blood build griffel.main --release`: ok
+  (C23 shim clean with `-Wall -Wextra`). `blood lint` reports only
+  pre-existing advice/warnings in untouched code (needless clones, unused
+  `needs`, existing public-API notes); no errors and no new warnings in the
+  changed files. Live Xvfb + private D-Bus smoke (`G_DEBUG=fatal-criticals`,
+  `GRIFFEL_DISABLE_SPELLCHECK=1`, `GDK_BACKEND=x11`, Wayland env unset,
+  private `HOME`/`XDG_*` dirs): opened an 812 KB / 6000-line Markdown
+  document, verified highlighting spans rendered and the stats label updated
+  through the worker to `100,805 Words`, edited 12 chars plus 6
+  Return/BackSpace cycles, saved (`Ctrl+S` saved all edits), and exited
+  cleanly (`Ctrl+Q`, rc 0, no criticals/crash). Per-thread CPU (`/proc`):
+  idle 1 s main 10 ms / worker 0 ms; 12-char typing (160 ms gaps) main
+  1730 ms / worker 70 ms; 6 Return/BackSpace cycles forcing full
+  incremental-cache rebuilds main 2760 ms / worker **1800 ms** (the scan
+  work now executes on the pool threads rather than the main loop; main CPU
+  includes GTK editing/text marshalling, wall overhead over scripted sleeps
+  was ~0.3 s for 12 edits).
+
+## Remaining gaps after worker pass
+
+- Pandoc preview conversion remains the other heavy main-loop call.
+- Multi-window shared scan workers serialize CPU scans app-wide (one worker
+  per scan kind); a long scan in one window can delay another window's scan
+  by its duration, though each window's stale results are rejected.
 - **Pandoc line anchors**: exact sourcepos-based line sync is available for
   the built-in fallback renderer; Pandoc 3 has no `--sourcepos` flag, so
   Pandoc-rendered pages use line/total proportional mapping.
