@@ -1,4 +1,4 @@
- /// Color palettes, editor CSS and adaptive column geometry
+/// Color palettes, editor CSS and adaptive column geometry
 /// (`docs/03-behavior/09-appearance.md`, `02-ui-layout.md` §3).
 ///
 /// The reference app generates a GtkSourceView style scheme plus widget CSS
@@ -12,14 +12,17 @@ pub struct Palette {
     pub bg: str = "#ffffff"
     pub fg: str = "#1e2126"
     pub accent: str = "#1c71d8"
-    pub dim: str = "#8a919c"
+    pub dim: str = "#6b7280"
+    pub muted: str = "#6b7280"
+    pub border: str = "#d8dde4"
+    pub mark_bg: str = "#fdf3d7"
     pub code_bg: str = "#f2f4f7"
     pub code_fg: str = "#3a4048"
     pub selection: str = "#cfe0f5"
-    pub dim_focus: str = "#b3b9c2"
+    pub dim_focus: str = "#8a919c"
     pub code_string: str = "#1f7a4d"
-    pub code_number: str = "#c64600"
-    pub code_comment: str = "#8a919c"
+    pub code_number: str = "#bf4300"
+    pub code_comment: str = "#636b78"
     pub code_keyword: str = "#613583"
     pub search_bg: str = "#ffeeaa"
     pub search_fg: str = "#000000"
@@ -29,31 +32,39 @@ pub struct Palette {
 
 /// Palette for a scheme id (`system`/`light`/`sepia`/`dark`). `system_dark`
 /// is the platform's current dark preference, used only by `system`.
+///
+/// Every foreground pair (body, muted/dim, accent, code tokens, comments,
+/// search match and selection) is kept at WCAG AA contrast (>= 4.5:1) against
+/// its background; the muted/dim preview tokens use the reference base.css
+/// values darkened where the reference sepia/light values fell below AA.
 pub fn palette_for(scheme: str, system_dark: bool) -> Palette {
     if scheme == "sepia" {
         Palette {
-            bg: "#f4ecd8", fg: "#43341f", accent: "#8f4e0f", dim: "#a2916f",
+            bg: "#f4ecd8", fg: "#43341f", accent: "#8f4e0f", dim: "#6f624b",
+            muted: "#6f624b", border: "#dccdaa", mark_bg: "#f0dfae",
             code_bg: "#ebe0c6", code_fg: "#5c4a2c", selection: "#e3d3a8",
-            dim_focus: "#cbbf9e", code_string: "#5c722d", code_number: "#a84a10",
-            code_comment: "#a2916f", code_keyword: "#7d4a8a",
+            dim_focus: "#8a7a5f", code_string: "#4f6424", code_number: "#9c440c",
+            code_comment: "#6f624b", code_keyword: "#7d4a8a",
             search_bg: "#e9cf8f", search_fg: "#2b2113",
             chrome_bg: "#efe4c9", chrome_header: "#e8dbba",
         }
     } else if scheme == "dark" || (scheme == "system" && system_dark) {
         Palette {
-            bg: "#1e2126", fg: "#e6e6e6", accent: "#78aeed", dim: "#79808a",
+            bg: "#1e2126", fg: "#e6e6e6", accent: "#78aeed", dim: "#9aa1ab",
+            muted: "#9aa1ab", border: "#3d4652", mark_bg: "#4a4426",
             code_bg: "#2b3037", code_fg: "#cfd3d9", selection: "#37546e",
-            dim_focus: "#5c636d", code_string: "#8ff0a4", code_number: "#ffbe6f",
-            code_comment: "#8a909b", code_keyword: "#dc8add",
+            dim_focus: "#79808a", code_string: "#8ff0a4", code_number: "#ffbe6f",
+            code_comment: "#9aa1ab", code_keyword: "#dc8add",
             search_bg: "#5f5420", search_fg: "#ffffff",
             chrome_bg: "#24272e", chrome_header: "#24272e",
         }
     } else {
         Palette {
-            bg: "#ffffff", fg: "#1e2126", accent: "#1c71d8", dim: "#8a919c",
+            bg: "#ffffff", fg: "#1e2126", accent: "#1c71d8", dim: "#6b7280",
+            muted: "#6b7280", border: "#d8dde4", mark_bg: "#fdf3d7",
             code_bg: "#f2f4f7", code_fg: "#3a4048", selection: "#cfe0f5",
-            dim_focus: "#b3b9c2", code_string: "#1f7a4d", code_number: "#c64600",
-            code_comment: "#8a919c", code_keyword: "#613583",
+            dim_focus: "#8a919c", code_string: "#1f7a4d", code_number: "#bf4300",
+            code_comment: "#636b78", code_keyword: "#613583",
             search_bg: "#ffeeaa", search_fg: "#000000",
             chrome_bg: "#ffffff", chrome_header: "#ffffff",
         }
@@ -70,7 +81,7 @@ pub fn editor_css(p: Palette, font_px: u64) -> str {
 /// chrome. Empty for every other scheme.
 pub fn chrome_css(scheme: str) -> str {
     if scheme == "sepia" {
-        "window, dialog { background-color: #efe4c9; }\nheaderbar { background-color: #e8dbba; color: #43341f; }\nheaderbar label, headerbar button { color: #43341f; }\n"
+        "window, dialog, actionbar { background-color: #efe4c9; }\nheaderbar { background-color: #e8dbba; color: #43341f; }\nheaderbar label, headerbar button { color: #43341f; }\n"
     } else {
         ""
     }
@@ -82,11 +93,18 @@ pub fn toolbar_css(p: Palette) -> str {
     ".toolbar-row { background-color: ${p.code_bg}; border: 1px solid alpha(${p.dim}, 0.55); border-radius: 10px; padding: 3px 4px; }\n"
 }
 
+/// App-level polish for the search card and dialog rows, matching the
+/// reference's rounded GNOME chrome in every scheme.
+pub fn ui_css(p: Palette) -> str {
+    ".gr-search-card { background-color: ${p.code_bg}; border: 1px solid alpha(${p.dim}, 0.35); border-radius: 10px; padding: 4px 6px; }\n.gr-dialog-row { background-color: ${p.code_bg}; border: 1px solid alpha(${p.dim}, 0.25); border-radius: 10px; }\n.gr-dialog-title { font-weight: 700; }\n"
+}
+
 /// Full application stylesheet pushed through the single managed provider.
 pub fn app_css(scheme: str, system_dark: bool, font_px: u64) -> str {
     let p = palette_for(scheme, system_dark)
     let css = editor_css(p, font_px)
     css.push(toolbar_css(p))
+    css.push(ui_css(p))
     css.push(chrome_css(scheme))
     css
 }
@@ -140,12 +158,40 @@ pub fn column_pixels(chars: u64, char_width: f64) -> u64 {
 pub fn preview_page_scheme(fragment: str, scheme: str, system_dark: bool) -> str {
     let p = palette_for(scheme, system_dark)
     let mode = if scheme_is_dark(scheme, system_dark) { "dark" } else { "light" }
-    "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"color-scheme\" content=\"${mode}\">\n<style>\n${preview_css_palette(p)}\n</style>\n</head>\n<body>\n${fragment}\n</body>\n</html>\n"
+    let extra = if scheme_is_dark(scheme, system_dark) {
+        "\npre code span { color: ${p.code_fg}; }\n"
+    } else { "" }
+    "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"color-scheme\" content=\"${mode}\">\n<style>\n${preview_css_palette(p)}${extra}</style>\n</head>\n<body>\n${fragment}\n</body>\n</html>\n"
 }
 
-/// CSS body for a resolved palette (used by `preview_page_scheme`).
+/// CSS body for a resolved palette: the reference `styles/base.css` layout
+/// with scheme variables (`--bg`, `--fg`, `--muted`, `--accent`, `--border`,
+/// `--code-bg`, `--mark-bg`) so preview and standalone HTML export render
+/// every Markdown construct identically (headings, code blocks, block quotes,
+/// tables, task checkboxes, figures, footnotes).
 pub fn preview_css_palette(p: Palette) -> str {
-    "html,body{margin:0;padding:0}body{font-family:system-ui,-apple-system,sans-serif;line-height:1.6;max-width:44rem;margin:2rem auto;padding:0 1.5rem 4rem;color:${p.fg};background:${p.bg}}h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.4em 0 .5em}h1{font-size:2em}h2{font-size:1.5em}h3{font-size:1.25em}p{margin:.75em 0}pre{white-space:pre-wrap;word-break:break-word;background:${p.code_bg};padding:1rem;border-radius:6px;overflow:auto;font-family:monospace}code{font-family:monospace;background:${p.code_bg};padding:.1em .25em;border-radius:3px}pre code{padding:0;background:transparent}blockquote{margin:1em 0;padding:.25em 1em;border-left:3px solid ${p.dim};color:${p.dim}}a{color:${p.accent}}img{max-width:100%;height:auto}.math{font-family:monospace}hr{border:0;border-top:1px solid ${p.dim};margin:1.5em 0}ul,ol{padding-left:1.6em}li{margin:.25em 0}"
+    let css = ":root{--bg:${p.bg};--fg:${p.fg};--muted:${p.muted};--accent:${p.accent};--border:${p.border};--code-bg:${p.code_bg};--mark-bg:${p.mark_bg}}\n"
+    css.push("html{background:var(--bg);color:var(--fg)}\n")
+    css.push("body{font-family:sans-serif;font-size:16px;line-height:1.55;margin:0 auto;max-width:42em;padding:2em 2.5em;-webkit-hyphens:auto;hyphens:auto}\n")
+    css.push("h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.4em 0 .5em;font-weight:700}\n")
+    css.push("h1{font-size:1.9em;margin-top:.2em}\nh2{font-size:1.5em}\nh3{font-size:1.25em}\nh4{font-size:1.1em}\nh5,h6{font-size:1em}\n")
+    css.push("p,ul,ol,blockquote,pre,table,math{margin:.8em 0}\n")
+    css.push("a{color:var(--accent);text-decoration-thickness:1px}\n")
+    css.push("img,video{max-width:100%}\n")
+    css.push("blockquote{border-left:3px solid var(--border);margin-left:0;padding:.1em 1em;color:var(--muted)}\n")
+    css.push("code,pre,samp{font-family:monospace;font-size:.92em}\n")
+    css.push("code{background:var(--code-bg);border-radius:4px;padding:.12em .35em}\n")
+    css.push("pre{background:var(--code-bg);border-radius:6px;overflow-x:auto;padding:.9em 1em}\n")
+    css.push("pre code{background:transparent;padding:0}\n")
+    css.push("hr{border:none;border-top:2px solid var(--border);margin:2em 12%}\n")
+    css.push("table{border-collapse:collapse;width:100%}\n")
+    css.push("th,td{border:1px solid var(--border);padding:.4em .7em;text-align:left}\n")
+    css.push("th{background:var(--code-bg)}\n")
+    css.push("figure{margin:1em 0;text-align:center}\nfigcaption{color:var(--muted);font-size:.9em}\n")
+    css.push("math{font-size:1.05em}\nmark{background:var(--mark-bg)}\ndel{color:var(--muted)}\n")
+    css.push(".footnote-definition{color:var(--muted);font-size:.92em}\n.footnote-definition-label{font-weight:700}\n")
+    css.push("ul.task-list{list-style:none;padding-left:1.2em}\nul.task-list li input[type=checkbox]{margin:0 .4em 0 0}\n")
+    css
 }
 
 /// Push a palette onto the editor's Markdown text tags.
@@ -184,6 +230,15 @@ test "appearance_palettes" {
     // Every palette carries the full token set.
     assert light.accent.len() > 0u64
     assert sepia.search_bg != dark.search_bg
+    // WCAG-AA tuned muted/code-comment tokens (verified ratios >= 4.5:1).
+    assert light.muted == "#6b7280"
+    assert light.code_comment == "#636b78"
+    assert light.code_number == "#bf4300"
+    assert sepia.muted == "#6f624b"
+    assert sepia.code_string == "#4f6424"
+    assert sepia.code_number == "#9c440c"
+    assert dark.muted == "#9aa1ab"
+    assert dark.code_comment == "#9aa1ab"
 }
 
 test "appearance_css_contains_palette_and_font" {
@@ -195,8 +250,11 @@ test "appearance_css_contains_palette_and_font" {
     let full = app_css("dark", false, 15u64)
     assert full.contains("#1e2126")
     assert full.contains("toolbar-row")
+    assert full.contains("gr-search-card")
+    assert full.contains("gr-dialog-row")
     let sepia_chrome = chrome_css("sepia")
     assert sepia_chrome.contains("#e8dbba")
+    assert sepia_chrome.contains("actionbar")
     assert chrome_css("light") == ""
 }
 
@@ -234,7 +292,13 @@ test "preview_scheme_page" {
     assert page.contains("<!doctype html>")
     assert page.contains("#f4ecd8")
     assert page.contains("content=\"light\"")
+    assert page.contains("--muted:#6f624b")
+    assert page.contains("border-collapse:collapse")
+    assert page.contains(".footnote-definition-label")
+    assert page.contains("overflow-x:auto")
+    assert !page.contains("white-space:pre-wrap")
     let dark_page = preview_page_scheme("<p>x</p>", "system", true)
     assert dark_page.contains("content=\"dark\"")
     assert dark_page.contains("#1e2126")
+    assert dark_page.contains("pre code span { color: #cfd3d9; }")
 }

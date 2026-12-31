@@ -382,6 +382,17 @@ extern void gtk_window_unmaximize(GtkWindow *win);
 extern void gtk_window_fullscreen(GtkWindow *win);
 extern void gtk_window_unfullscreen(GtkWindow *win);
 extern gboolean gtk_window_is_fullscreen(GtkWindow *win);
+extern void gtk_window_set_default_widget(GtkWindow *win, GtkWidget *widget);
+extern void gtk_accessible_update_property(gpointer self, int first_property, ...);
+extern GtkWidget *gtk_search_entry_new(void);
+extern void gtk_search_entry_set_placeholder_text(GtkWidget *entry, const char *text);
+extern GtkWidget *gtk_switch_new(void);
+extern void gtk_switch_set_active(GtkWidget *sw, gboolean active);
+extern gboolean gtk_switch_get_active(GtkWidget *sw);
+extern void gtk_menu_button_set_icon_name(GtkWidget *mb, const char *icon);
+extern void gtk_menu_button_set_always_show_arrow(GtkWidget *mb, gboolean show);
+extern void gtk_image_set_from_icon_name(GtkWidget *img, const char *icon);
+extern GtkWidget *gtk_toggle_button_new(void);
 
 extern GtkTextTagTable *gtk_text_buffer_get_tag_table(GtkTextBuffer *buf);
 extern void gtk_text_buffer_create_tag(GtkTextBuffer *buf, const char *name, ...);
@@ -1045,31 +1056,18 @@ void gr_button_set_tooltip(uint64_t w, const uint8_t *p, size_t n) {
     gtk_widget_set_tooltip_text((GtkWidget *)(uintptr_t)w, s ? s : NULL);
     free(s);
 }
-uint64_t gr_action_button_new(const uint8_t *label, size_t ln, const uint8_t *action, size_t an) {
-    char *l = gr_str(label, ln);
-    char *a = gr_str(action, an);
-    GtkWidget *w = gtk_button_new_with_label(l ? l : "");
-    if (a) {
-        g_object_set_data_full((gpointer)w, "gr-action", a, g_free);
-        a = NULL;
-        g_signal_connect_data(w, "clicked", (GCallback)gr_action_cb, NULL, NULL, 0);
-    }
-    free(l);
-    free(a);
-    return (uint64_t)(uintptr_t)w;
+/* Explicit accessible name (GTK4 GTK_ACCESSIBLE_PROPERTY_LABEL == 4). */
+void gr_widget_set_accessible_label(uint64_t w, const uint8_t *p, size_t n) {
+    if (!w) return;
+    char *s = gr_str(p, n);
+    if (s) gtk_accessible_update_property((gpointer)(uintptr_t)w, 4, s, -1);
+    free(s);
 }
-uint64_t gr_toggle_action_new(const uint8_t *label, size_t ln, const uint8_t *action, size_t an) {
-    char *l = gr_str(label, ln);
-    char *a = gr_str(action, an);
-    GtkWidget *w = gtk_toggle_button_new_with_label(l ? l : "");
-    if (a) {
-        g_object_set_data_full((gpointer)w, "gr-action", a, g_free);
-        a = NULL;
-        g_signal_connect_data(w, "toggled", (GCallback)gr_toggle_cb, NULL, NULL, 0);
-    }
-    free(l);
-    free(a);
-    return (uint64_t)(uintptr_t)w;
+void gr_widget_set_accessible_description(uint64_t w, const uint8_t *p, size_t n) {
+    if (!w) return;
+    char *s = gr_str(p, n);
+    if (s) gtk_accessible_update_property((gpointer)(uintptr_t)w, 1, s, -1);
+    free(s);
 }
 uint64_t gr_action_icon_button_new(const uint8_t *icon, size_t in,
                                    const uint8_t *action, size_t an) {
@@ -1101,12 +1099,75 @@ uint64_t gr_toggle_icon_action_new(const uint8_t *icon, size_t in,
     free(a);
     return (uint64_t)(uintptr_t)w;
 }
-void gr_button_set_icon(uint64_t w, const uint8_t *icon, size_t in) {
+void gr_menu_button_set_icon(uint64_t mb, const uint8_t *p, size_t n) {
+    if (!mb) return;
+    char *s = gr_str(p, n);
+    gtk_menu_button_set_icon_name((GtkWidget *)(uintptr_t)mb, s ? s : "open-menu-symbolic");
+    free(s);
+}
+void gr_button_set_icon(uint64_t w, const uint8_t *p, size_t n) {
     if (!w) return;
-    char *i = gr_str(icon, in);
+    char *s = gr_str(p, n);
     GtkWidget *child = gtk_widget_get_first_child((GtkWidget *)(uintptr_t)w);
-    if (child && i) gtk_image_set_from_icon_name(child, i);
-    free(i);
+    if (child && s) gtk_image_set_from_icon_name(child, s);
+    free(s);
+}
+void gr_menu_button_set_always_show_arrow(uint64_t mb, int32_t show) {
+    if (mb) gtk_menu_button_set_always_show_arrow((GtkWidget *)(uintptr_t)mb, show != 0);
+}
+uint64_t gr_search_entry_new(void) {
+    return (uint64_t)(uintptr_t)gtk_search_entry_new();
+}
+static gboolean gr_switch_state_set_cb(GtkWidget *sw, gboolean state, gpointer data) {
+    (void)data;
+    const char *action = (const char *)g_object_get_data((gpointer)sw, "gr-action");
+    gr_emit_ctx(gr_ctx_of_widget(sw), GR_EV_TOGGLED, GR_SLOT_ACTION, state ? 1 : 0, 0, action);
+    return 0; /* let the default handler apply the state */
+}
+uint64_t gr_switch_action_new(int32_t active, const uint8_t *action, size_t an) {
+    GtkWidget *w = gtk_switch_new();
+    if (!w) return 0u;
+    gtk_switch_set_active(w, active != 0);
+    char *a = gr_str(action, an);
+    if (a) {
+        g_object_set_data_full((gpointer)w, "gr-action", a, g_free);
+        a = NULL;
+        g_signal_connect_data(w, "state-set", (GCallback)gr_switch_state_set_cb, NULL, NULL, 0);
+    }
+    free(a);
+    return (uint64_t)(uintptr_t)w;
+}
+void gr_switch_set_active(uint64_t sw, int32_t active) {
+    if (sw) gtk_switch_set_active((GtkWidget *)(uintptr_t)sw, active != 0);
+}
+void gr_window_set_default_widget(uint64_t win, uint64_t w) {
+    if (win) gtk_window_set_default_widget((GtkWindow *)(uintptr_t)win, (GtkWidget *)(uintptr_t)w);
+}
+uint64_t gr_action_button_new(const uint8_t *label, size_t ln, const uint8_t *action, size_t an) {
+    char *l = gr_str(label, ln);
+    char *a = gr_str(action, an);
+    GtkWidget *w = gtk_button_new_with_label(l ? l : "");
+    if (a) {
+        g_object_set_data_full((gpointer)w, "gr-action", a, g_free);
+        a = NULL;
+        g_signal_connect_data(w, "clicked", (GCallback)gr_action_cb, NULL, NULL, 0);
+    }
+    free(l);
+    free(a);
+    return (uint64_t)(uintptr_t)w;
+}
+uint64_t gr_toggle_action_new(const uint8_t *label, size_t ln, const uint8_t *action, size_t an) {
+    char *l = gr_str(label, ln);
+    char *a = gr_str(action, an);
+    GtkWidget *w = gtk_toggle_button_new_with_label(l ? l : "");
+    if (a) {
+        g_object_set_data_full((gpointer)w, "gr-action", a, g_free);
+        a = NULL;
+        g_signal_connect_data(w, "toggled", (GCallback)gr_toggle_cb, NULL, NULL, 0);
+    }
+    free(l);
+    free(a);
+    return (uint64_t)(uintptr_t)w;
 }
 void gr_widget_set_action_active(uint64_t w, int32_t active) {
     if (w) gtk_toggle_button_set_active((GtkWidget *)(uintptr_t)w, active != 0);
@@ -1134,12 +1195,6 @@ void gr_menu_button_set_label(uint64_t mb, const uint8_t *p, size_t n) {
     if (!mb) return;
     char *s = gr_str(p, n);
     gtk_menu_button_set_label((GtkWidget *)(uintptr_t)mb, s ? s : "");
-    free(s);
-}
-void gr_menu_button_set_icon(uint64_t mb, const uint8_t *p, size_t n) {
-    if (!mb) return;
-    char *s = gr_str(p, n);
-    gtk_menu_button_set_icon_name((GtkWidget *)(uintptr_t)mb, s ? s : "open-menu-symbolic");
     free(s);
 }
 void gr_popover_popdown(uint64_t pop) {
@@ -1276,6 +1331,12 @@ void gr_entry_set_text(uint64_t entry, const uint8_t *p, size_t n) {
 size_t gr_entry_get_text(uint64_t entry, uint8_t *out, size_t cap) {
     if (!entry) return 0u;
     return gr_copy_out(gtk_editable_get_text((GtkWidget *)(uintptr_t)entry), out, cap);
+}
+void gr_search_entry_set_placeholder(uint64_t entry, const uint8_t *p, size_t n) {
+    if (!entry) return;
+    char *s = gr_str(p, n);
+    gtk_search_entry_set_placeholder_text((GtkWidget *)(uintptr_t)entry, s ? s : NULL);
+    free(s);
 }
 void gr_entry_set_placeholder(uint64_t entry, const uint8_t *p, size_t n) {
     if (!entry) return;
@@ -3985,7 +4046,7 @@ void gr_about_show(uint64_t parent,
         "<p>Focus and Hemingway modes, spell checking, peek popovers, export,</p>"
         "<p>snapshots and recovery.</p>");
     if (debug) adw_about_window_set_debug_info(d, debug);
-    if (parent) gtk_window_set_transient_for((GtkWindow *)(uintptr_t)parent,
+    if (parent) gtk_window_set_transient_for((GtkWindow *)(uintptr_t)d,
                                              (GtkWindow *)(uintptr_t)parent);
     gtk_window_set_modal((GtkWindow *)(uintptr_t)d, 1);
     gtk_window_present((GtkWindow *)(uintptr_t)d);

@@ -78,6 +78,7 @@ struct Handles {
     replace_btn: u64 = 0u64
     replace_all_btn: u64 = 0u64
     search_toggle_btn: u64 = 0u64
+    recovery_hdr_btn: u64 = 0u64
     replace_toggle_btn: u64 = 0u64
     preview_toggle_btn: u64 = 0u64
     focus_btn: u64 = 0u64
@@ -183,6 +184,9 @@ struct AppState {
     prefs_scheme_box: u64 = 0u64
     prefs_format_box: u64 = 0u64
     prefs_security_box: u64 = 0u64
+    prefs_scheme_btns: Vec<u64> = []
+    prefs_security_btns: Vec<u64> = []
+    prefs_format_btns: Vec<u64> = []
     aux_holder: u64 = 0u64
     aux_spinner: u64 = 0u64
     aux_freeze: u64 = 0u64
@@ -243,11 +247,41 @@ priv fn get_text(buf: u64) -> str needs { Shim } {
 }
 
 priv fn make_title(path: str, dirty: bool) -> str {
-    if path.is_empty() {
-        if dirty { "• New File" } else { "New File" }
-    } else {
-        if dirty { "• ${leaf(path)} — Griffel" } else { "${leaf(path)} — Griffel" }
-    }
+    let name = if path.is_empty() { "New File" } else { leaf(path) }
+    if dirty { "• ${name}" } else { name }
+}
+
+/// Icon-only header/toolbar controls carry an explicit accessible name in
+/// addition to their visual tooltip (`17-accessibility.md` §2).
+priv fn a11y_button(w: u64, name: str) needs { Shim } {
+    button_set_tooltip_s(w, name)
+    accessible_label_s(w, name)
+}
+
+priv fn header_icon_button(icon: str, action: str, name: str) -> u64 needs { Shim } {
+    let b = action_icon_button_new_s(icon, action)
+    a11y_button(b, name)
+    b
+}
+
+priv fn header_icon_toggle(icon: str, action: str, name: str) -> u64 needs { Shim } {
+    let b = toggle_icon_action_new_s(icon, action)
+    a11y_button(b, name)
+    b
+}
+
+priv fn header_menu_button(icon: str, name: str, pop: u64) -> u64 needs { Shim } {
+    let b = Shim.menu_button_new()
+    menu_button_set_icon_s(b, icon)
+    Shim.menu_button_set_popover(b, pop)
+    a11y_button(b, name)
+    b
+}
+
+priv fn toolbar_button(label: str, action: str, name: str) -> u64 needs { Shim } {
+    let b = action_button_new_s(label, action)
+    a11y_button(b, name)
+    b
 }
 
 /// Schedule a statistics refresh; the scan itself runs on the persistent
@@ -282,10 +316,13 @@ priv fn rebuild_stats_popover(h: Handles, st: AppState) needs { Shim } {
     let selected = statistic_index(st.prefs.default_statistic.clone())
     let i = 0u64
     while i < STATISTIC_COUNT {
-        let mark = if i == selected { "●" } else { "○" }
+        let mark = if i == selected { "✓ " } else { "   " }
         let id = statistic_id_at(i)
-        let btn = action_button_new_s("${mark}  ${statistic_label_at(i)}", "stat_${id}")
+        let name = statistic_label_at(i)
+        let btn = action_button_new_s("${mark}${name}", "stat_${id}")
+        widget_add_css_class_s(btn, "flat")
         Shim.widget_set_expand(btn, 1i32, 0i32)
+        accessible_label_s(btn, if i == selected { "${name} (selected)" } else { name })
         Shim.box_append(h.stats_box, btn)
         i += 1u64
     }
@@ -311,11 +348,11 @@ priv fn update_title(h: Handles, st: AppState) needs { Shim } {
     let title = make_title(st.current_path, st.dirty)
     window_set_title_s(h.win, title)
     label_set_text_s(h.title_lbl, title)
-    // Subtitle carries the containing folder (`02-ui-layout.md` §2); the
-    // header title tooltip exposes the full document path.
     let folder = if st.current_path.is_empty() { "" } else { doc_folder(st.current_path.clone()) }
     if h.subtitle_lbl != 0u64 { label_set_text_s(h.subtitle_lbl, folder) }
+    if h.header_revealer != 0u64 { button_set_tooltip_s(h.header_revealer, st.current_path.clone()) }
     if h.title_box != 0u64 { button_set_tooltip_s(h.title_box, st.current_path.clone()) }
+    if h.subtitle_lbl != 0u64 { button_set_tooltip_s(h.subtitle_lbl, st.current_path.clone()) }
     if st.preview_win != 0u64 {
         window_set_title_s(st.preview_win, preview_window_title_for(st.current_path.clone(), st.dirty))
     }
@@ -427,6 +464,7 @@ priv fn apply_stats_result(h: Handles, mut st: AppState, move res: StatsResult) 
             let selected_opt: Option<Stats> = if has_selection { .Some(selected) } else { .None }
             let label = stat_label_for_density(st.prefs.default_statistic.clone(), total, selected_opt, st.compact_bottom)
             menu_button_set_label_s(h.stats_btn, label)
+            accessible_label_s(h.stats_btn, label)
         }
     } else {
         st.stats_dirty = true
@@ -555,6 +593,13 @@ priv fn update_preview(h: Handles, mut st: AppState) needs { Shim, std.sys.Proce
     }
     let base = file_uri_dir(st.current_path.clone())
     web_view_load_html_base_s(target, html, base)
+    // WebKitGTK defers loading until the view is mapped; leaving the
+    // spinner stack page visible kept the web view hidden and the preview
+    // stuck on "Rendering preview…" forever. Mirror the reference: start
+    // the load, then expose the web page while it renders.
+    if !st.preview_rendered {
+        preview_show_page(h, st, "web")
+    }
     st.preview_pending_load = true
     st.preview_dirty = false
     st.last_preview_ms = Shim.monotonic_ms()
@@ -637,7 +682,6 @@ priv fn open_path(h: Handles, mut st: AppState, path: str) needs { Shim, std.sys
                 st.last_preview_ms = 0u64
             }
             recent_add_s(path.clone())
-            toast_s(h.overlay, "Opened", 1800u32)
         }
         .Err(msg) => {
             show_info_dialog(h, mut st, "Could not open file", "Could not read ${leaf(path.clone())}: ${msg}")
@@ -1216,6 +1260,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         let preview = entry.preview.clone()
         let row = Shim.box_new(0i32, 8i32)
         Shim.widget_set_margins(row, 6i32, 6i32, 6i32, 6i32)
+        widget_add_css_class_s(row, "gr-dialog-row")
         let texts = Shim.box_new(1i32, 2i32)
         Shim.widget_set_expand(texts, 1i32, 0i32)
         let title = label_new_s(recovery_entry_title(original))
@@ -1231,7 +1276,9 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         Shim.box_append(texts, title)
         Shim.box_append(texts, sub)
         let open_btn = action_button_new_s("Open", "rec_open:${id}")
+        a11y_button(open_btn, "Open recovered document")
         let discard_btn = action_button_new_s("Discard", "rec_discard:${id}")
+        a11y_button(discard_btn, "Discard snapshot")
         widget_add_css_class_s(discard_btn, "destructive-action")
         Shim.box_append(row, texts)
         Shim.box_append(row, open_btn)
@@ -1284,6 +1331,8 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
     Shim.box_append(root, close_row)
     Shim.window_set_child(dlg, root)
     Shim.window_present(dlg)
+    window_set_default_widget_s(dlg, close_btn)
+    Shim.widget_grab_focus(close_btn)
     populate_recovery_rows(h, st)
 }
 
@@ -1383,6 +1432,8 @@ priv fn show_info_dialog(h: Handles, mut st: AppState, title: str, body: str) ne
     Shim.widget_set_expand(root, 1i32, 1i32)
     Shim.window_set_child(dlg, root)
     Shim.window_present(dlg)
+    window_set_default_widget_s(dlg, ok)
+    Shim.widget_grab_focus(ok)
 }
 
 priv fn close_unsaved_dialog(mut st: AppState) needs { Shim } {
@@ -1424,6 +1475,8 @@ priv fn open_unsaved_dialog(h: Handles, mut st: AppState, pending: str) needs { 
     Shim.widget_set_expand(root, 1i32, 1i32)
     Shim.window_set_child(dlg, root)
     Shim.window_present(dlg)
+    window_set_default_widget_s(dlg, save)
+    Shim.widget_grab_focus(save)
 }
 
 /// Close one window: save its geometry, tear down its auxiliary windows and
@@ -2071,8 +2124,10 @@ priv fn handle_key(h: Handles, mut st: AppState, action: i64, text: str) needs {
         } else if st.unsaved_dialog != 0u64 {
             st.pending_action = ""
             close_unsaved_dialog(mut st)
+            Shim.widget_grab_focus(h.view)
         } else if st.info_dialog != 0u64 {
             close_info_dialog(mut st)
+            Shim.widget_grab_focus(h.view)
         } else if st.export_dialog != 0u64 {
             close_export_dialog(mut st)
         } else if st.recovery_dialog != 0u64 {
@@ -2207,6 +2262,9 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
         st.prefs_scheme_box = 0u64
         st.prefs_format_box = 0u64
         st.prefs_security_box = 0u64
+        st.prefs_scheme_btns.clear()
+        st.prefs_security_btns.clear()
+        st.prefs_format_btns.clear()
         return
     }
     if ev.kind == gobject.EV_CLOSE_REQUEST && ev.slot == SLOT_EXPORT_DIALOG_CLOSE {
@@ -2344,6 +2402,7 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
             open_recovery_dialog(h, mut st)
         } else if text == "recovery_close" {
             close_recovery_dialog(mut st)
+            Shim.widget_grab_focus(h.view)
         } else if text == "file_changed_external" {
             show_file_changed(h, mut st)
         } else if text == "file_reload" {
@@ -2364,12 +2423,14 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
             populate_recovery_rows(h, st)
         } else if text == "info_close" {
             close_info_dialog(mut st)
+            Shim.widget_grab_focus(h.view)
         } else if text == "open_file_dialog" {
             file_dialog_at_s(h.win, 0i32, "Open Markdown", "", doc_folder(st.current_path.clone()), SLOT_FILE_OPEN)
         } else if text == "open_prefs" {
             open_prefs_dialog(h, mut st)
         } else if text == "prefs_close" {
             close_prefs_dialog(mut st)
+            Shim.widget_grab_focus(h.view)
         } else if text == "open_shortcuts" {
             Shim.shortcuts_show(h.win)
         } else if text == "open_about" {
@@ -2413,7 +2474,7 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
             st.security_policy = parse_security_policy(st.prefs.security.clone())
             let sec_text = get_text(h.buf)
             st.security_level = evaluate_security(sec_text, st.current_path.is_empty(), st.security_policy)
-            rebuild_prefs_options(st)
+            rebuild_prefs_options(mut st)
             if st.preview_visible {
                 st.preview_dirty = true
                 st.last_preview_ms = 0u64
@@ -2428,7 +2489,7 @@ needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
             shared.input_format = st.prefs.input_format.clone()
             let _ = save_prefs_host(shared)
             st.prefs_dirty = true
-            rebuild_prefs_options(st)
+            rebuild_prefs_options(mut st)
             if st.preview_visible {
                 st.preview_dirty = true
                 st.last_preview_ms = 0u64
@@ -2939,14 +3000,15 @@ priv fn apply_scheme_visual(h: Handles, mut st: AppState, scheme: str) needs { S
     let dark = Shim.color_scheme_dark() != 0i32
     let pal = palette_for(scheme, dark)
     apply_palette_tags(h.buf, pal)
-    css_set_app_s(app_css(scheme, dark, st.font_px))
+    let fpx = if st.font_px == 0u64 { 16u64 } else { st.font_px }
+    css_set_app_s(app_css(scheme, dark, fpx))
     let idx = scheme_index(scheme)
     let k = 0u64
     while k < h.scheme_btns.len() {
         Shim.widget_set_action_active(h.scheme_btns[k], if k == idx { 1i32 } else { 0i32 })
         k += 1u64
     }
-    if st.prefs_dialog != 0u64 { rebuild_prefs_options(st) }
+    if st.prefs_dialog != 0u64 { rebuild_prefs_options(mut st) }
     if st.preview_visible {
         st.preview_dirty = true
         st.last_preview_ms = 0u64
@@ -2972,48 +3034,116 @@ priv fn prefs_section_label(body: u64, text: str) needs { Shim } {
     Shim.box_append(body, lbl)
 }
 
-/// Rebuild the three single-choice option groups in the Preferences window.
-priv fn rebuild_prefs_options(st: AppState) needs { Shim } {
+priv fn pref_option_label(btn: u64, label: str, selected: bool) needs { Shim } {
+    let mark = if selected { "✓ " } else { "   " }
+    button_set_label_s(btn, "${mark}${label}")
+    accessible_label_s(btn, if selected { "${label} (selected)" } else { label })
+}
+
+priv fn pref_option_button(label: str, action: str, selected: bool) -> u64 needs { Shim } {
+    let btn = action_button_new_s(label, action)
+    widget_add_css_class_s(btn, "flat")
+    Shim.widget_set_expand(btn, 1i32, 0i32)
+    pref_option_label(btn, label, selected)
+    btn
+}
+
+/// One preference row with a title, optional description and a switch.
+priv fn pref_switch_row(body: u64, title: str, subtitle: str,
+                        active: bool, action: str) -> u64 needs { Shim } {
+    let row = Shim.box_new(0i32, 12i32)
+    Shim.widget_set_margins(row, 4i32, 4i32, 8i32, 8i32)
+    widget_add_css_class_s(row, "gr-dialog-row")
+    let texts = Shim.box_new(1i32, 2i32)
+    Shim.widget_set_expand(texts, 1i32, 0i32)
+    let t = label_new_s(title)
+    Shim.label_set_xalign(t, 0.0f32)
+    Shim.box_append(texts, t)
+    if !subtitle.is_empty() {
+        let sub = label_new_s(subtitle)
+        Shim.label_set_xalign(sub, 0.0f32)
+        Shim.label_set_wrap(sub, 1i32)
+        widget_add_css_class_s(sub, "caption")
+        widget_add_css_class_s(sub, "dim-label")
+        Shim.box_append(texts, sub)
+    }
+    let sw = switch_action_new_s(active, action)
+    Shim.widget_set_align(sw, 2i32, 3i32)
+    accessible_label_s(sw, title)
+    if !subtitle.is_empty() { accessible_description_s(sw, subtitle) }
+    Shim.box_append(row, texts)
+    Shim.box_append(row, sw)
+    Shim.box_append(body, row)
+    sw
+}
+
+/// Create the three single-choice option groups once; later scheme/security/
+/// format changes update the existing buttons in place so keyboard focus and
+/// the dialog's default button are preserved.
+priv fn rebuild_prefs_options(mut st: AppState) needs { Shim } {
     if st.prefs_scheme_box != 0u64 {
-        Shim.box_clear(st.prefs_scheme_box)
         let selected = scheme_index(st.prefs.scheme.clone())
-        let i = 0u64
-        while i < SCHEME_COUNT {
-            let mark = if i == selected { "●" } else { "○" }
-            let btn = action_button_new_s("${mark}  ${scheme_label_at(i)}", "pref_scheme_${i}")
-            Shim.widget_set_expand(btn, 1i32, 0i32)
-            Shim.box_append(st.prefs_scheme_box, btn)
-            i += 1u64
+        if st.prefs_scheme_btns.len() == 0u64 {
+            Shim.box_clear(st.prefs_scheme_box)
+            let i = 0u64
+            while i < SCHEME_COUNT {
+                let btn = pref_option_button(scheme_label_at(i), "pref_scheme_${i}", i == selected)
+                Shim.box_append(st.prefs_scheme_box, btn)
+                st.prefs_scheme_btns.push(btn)
+                i += 1u64
+            }
+        } else {
+            let i = 0u64
+            while i < st.prefs_scheme_btns.len() {
+                let btn = st.prefs_scheme_btns[i]
+                pref_option_label(btn, scheme_label_at(i), i == selected)
+                i += 1u64
+            }
         }
     }
     if st.prefs_security_box != 0u64 {
-        Shim.box_clear(st.prefs_security_box)
         let selected = security_index(st.prefs.security.clone())
-        let i = 0u64
-        while i < SECURITY_COUNT {
-            let mark = if i == selected { "●" } else { "○" }
-            let btn = action_button_new_s("${mark}  ${security_label_at(i)}", "pref_sec_${i}")
-            Shim.widget_set_expand(btn, 1i32, 0i32)
-            Shim.box_append(st.prefs_security_box, btn)
-            i += 1u64
+        if st.prefs_security_btns.len() == 0u64 {
+            Shim.box_clear(st.prefs_security_box)
+            let i = 0u64
+            while i < SECURITY_COUNT {
+                let btn = pref_option_button(security_label_at(i), "pref_sec_${i}", i == selected)
+                Shim.box_append(st.prefs_security_box, btn)
+                st.prefs_security_btns.push(btn)
+                i += 1u64
+            }
+        } else {
+            let i = 0u64
+            while i < st.prefs_security_btns.len() {
+                let btn = st.prefs_security_btns[i]
+                pref_option_label(btn, security_label_at(i), i == selected)
+                i += 1u64
+            }
         }
     }
     if st.prefs_format_box != 0u64 {
-        Shim.box_clear(st.prefs_format_box)
         let selected = format_index(st.prefs.input_format.clone())
-        let i = 0u64
-        while i < FORMAT_COUNT {
-            let mark = if i == selected { "●" } else { "○" }
-            let row = Shim.box_new(0i32, 2i32)
-            let btn = action_button_new_s("${mark}  ${format_label_at(i)}", "pref_fmt_${i}")
-            Shim.widget_set_expand(btn, 1i32, 0i32)
-            Shim.box_append(row, btn)
-            let help = action_button_new_s("?", "pref_fmt_help_${i}")
-            button_set_tooltip_s(help, "Open documentation for ${format_label_at(i)}")
-            Shim.box_append(row, help)
-            Shim.widget_set_expand(row, 1i32, 0i32)
-            Shim.box_append(st.prefs_format_box, row)
-            i += 1u64
+        if st.prefs_format_btns.len() == 0u64 {
+            Shim.box_clear(st.prefs_format_box)
+            let i = 0u64
+            while i < FORMAT_COUNT {
+                let btn = pref_option_button(format_label_at(i), "pref_fmt_${i}", i == selected)
+                Shim.box_append(st.prefs_format_box, btn)
+                st.prefs_format_btns.push(btn)
+                i += 1u64
+            }
+            let help = action_button_new_s("Open this format's documentation", "pref_format_help")
+            a11y_button(help, "Open official documentation for this format")
+            widget_add_css_class_s(help, "flat")
+            Shim.widget_set_expand(help, 1i32, 0i32)
+            Shim.box_append(st.prefs_format_box, help)
+        } else {
+            let i = 0u64
+            while i < st.prefs_format_btns.len() {
+                let btn = st.prefs_format_btns[i]
+                pref_option_label(btn, format_label_at(i), i == selected)
+                i += 1u64
+            }
         }
     }
 }
@@ -3025,6 +3155,9 @@ priv fn close_prefs_dialog(mut st: AppState) needs { Shim } {
         st.prefs_scheme_box = 0u64
         st.prefs_format_box = 0u64
         st.prefs_security_box = 0u64
+        st.prefs_scheme_btns.clear()
+        st.prefs_security_btns.clear()
+        st.prefs_format_btns.clear()
         Shim.window_close(d)
     }
 }
@@ -3052,31 +3185,37 @@ priv fn open_prefs_dialog(h: Handles, mut st: AppState) needs { Shim } {
     let body = Shim.box_new(1i32, 6i32)
     Shim.widget_set_margins(body, 2i32, 2i32, 2i32, 2i32)
 
-    prefs_section_label(body, "Editor")
+    prefs_section_label(body, "Editor & Window")
     if Shim.spellcheck_available() != 0i32 {
-        let spell_btn = toggle_action_new_s("Check spelling", "pref_spell")
-        Shim.widget_set_action_active(spell_btn, if st.prefs.spellcheck { 1i32 } else { 0i32 })
-        Shim.box_append(body, spell_btn)
+        let _ = pref_switch_row(body, "Check spelling",
+            "Live spell checking in the editor", st.prefs.spellcheck, "pref_spell")
     } else {
+        let row = Shim.box_new(1i32, 2i32)
+        Shim.widget_set_margins(row, 4i32, 4i32, 8i32, 8i32)
+        widget_add_css_class_s(row, "gr-dialog-row")
+        let t = label_new_s("Check spelling")
+        Shim.label_set_xalign(t, 0.0f32)
+        Shim.box_append(row, t)
         let no_spell = label_new_s("Spell checking unavailable (install libspelling)")
+        Shim.label_set_xalign(no_spell, 0.0f32)
+        widget_add_css_class_s(no_spell, "caption")
         widget_add_css_class_s(no_spell, "dim-label")
-        Shim.box_append(body, no_spell)
+        Shim.box_append(row, no_spell)
+        Shim.box_append(body, row)
     }
-    let big_btn = toggle_action_new_s("Large text: bigger editor font", "pref_bigtext")
-    Shim.widget_set_action_active(big_btn, if st.prefs.bigger_text { 1i32 } else { 0i32 })
-    Shim.box_append(body, big_btn)
-    let sync_btn = toggle_action_new_s("Synchronize editor and preview scrolling", "pref_scroll")
-    Shim.widget_set_action_active(sync_btn, if st.prefs.sync_scroll { 1i32 } else { 0i32 })
-    Shim.box_append(body, sync_btn)
-    let startup_btn = toggle_action_new_s("Open preview when a window starts", "pref_preview_active")
-    Shim.widget_set_action_active(startup_btn, if st.prefs.preview_active { 1i32 } else { 0i32 })
-    Shim.box_append(body, startup_btn)
-    let autohide_btn = toggle_action_new_s("Auto-hide header and bottom bars while typing", "pref_autohide")
-    Shim.widget_set_action_active(autohide_btn, if st.prefs.autohide_headerbar { 1i32 } else { 0i32 })
-    Shim.box_append(body, autohide_btn)
+    let _ = pref_switch_row(body, "Auto-hide header bar",
+        "Hide header and bottom bars while typing", st.prefs.autohide_headerbar, "pref_autohide")
+    let _ = pref_switch_row(body, "Large text",
+        "Use a larger editor font and wider margins", st.prefs.bigger_text, "pref_bigtext")
+    let _ = pref_switch_row(body, "Synchronize scrolling",
+        "Synchronize editor and preview scrolling", st.prefs.sync_scroll, "pref_scroll")
+    let _ = pref_switch_row(body, "Open preview at startup",
+        "Open preview when a window starts", st.prefs.preview_active, "pref_preview_active")
 
     prefs_section_label(body, "Appearance")
     let scheme_box = Shim.box_new(1i32, 2i32)
+    widget_add_css_class_s(scheme_box, "gr-dialog-row")
+    Shim.widget_set_margins(scheme_box, 4i32, 4i32, 4i32, 4i32)
     st.prefs_scheme_box = scheme_box
     Shim.box_append(body, scheme_box)
 
@@ -3086,6 +3225,8 @@ priv fn open_prefs_dialog(h: Handles, mut st: AppState) needs { Shim } {
     widget_add_css_class_s(sec_desc, "dim-label")
     Shim.box_append(body, sec_desc)
     let sec_box = Shim.box_new(1i32, 2i32)
+    widget_add_css_class_s(sec_box, "gr-dialog-row")
+    Shim.widget_set_margins(sec_box, 4i32, 4i32, 4i32, 4i32)
     st.prefs_security_box = sec_box
     Shim.box_append(body, sec_box)
 
@@ -3095,6 +3236,8 @@ priv fn open_prefs_dialog(h: Handles, mut st: AppState) needs { Shim } {
     widget_add_css_class_s(fmt_desc, "dim-label")
     Shim.box_append(body, fmt_desc)
     let fmt_box = Shim.box_new(1i32, 2i32)
+    widget_add_css_class_s(fmt_box, "gr-dialog-row")
+    Shim.widget_set_margins(fmt_box, 4i32, 4i32, 4i32, 4i32)
     st.prefs_format_box = fmt_box
     Shim.box_append(body, fmt_box)
 
@@ -3109,7 +3252,9 @@ priv fn open_prefs_dialog(h: Handles, mut st: AppState) needs { Shim } {
 
     Shim.window_set_child(dlg, root)
     Shim.window_present(dlg)
-    rebuild_prefs_options(st)
+    window_set_default_widget_s(dlg, close_btn)
+    Shim.widget_grab_focus(close_btn)
+    rebuild_prefs_options(mut st)
 }
 
 /// Rebuild the recents popover list from the platform store, filtered by the
@@ -3147,7 +3292,7 @@ priv fn rebuild_recents(h: Handles, mut st: AppState) needs { Shim } {
         Shim.box_append(text_col, folder_lbl)
         let remove_btn = action_button_new_s("✕", "recent_remove_${i}")
         Shim.widget_set_align(remove_btn, 0i32, 2i32)
-        button_set_tooltip_s(remove_btn, "Remove from Recent")
+        a11y_button(remove_btn, "Remove ${name} from Recent")
         Shim.box_append(row, text_col)
         Shim.box_append(row, remove_btn)
         Shim.box_append(h.recent_list, row)
@@ -3414,6 +3559,9 @@ needs { Shim, std.sys.Env } {
     if h.layout_btn != 0u64 {
         Shim.widget_set_visible(h.layout_btn, if narrow { 0i32 } else { 1i32 })
     }
+    if h.recovery_hdr_btn != 0u64 {
+        Shim.widget_set_visible(h.recovery_hdr_btn, if narrow { 0i32 } else { 1i32 })
+    }
     if h.search_toggle_btn != 0u64 {
         Shim.widget_set_visible(h.search_toggle_btn, if narrow { 0i32 } else { 1i32 })
     }
@@ -3677,7 +3825,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         let title_lbl = label_new_s("New File")
         Shim.label_set_ellipsize(title_lbl, 3i32)
         let subtitle_lbl = label_new_s("")
-        Shim.label_set_ellipsize(subtitle_lbl, 3i32)
+        Shim.label_set_ellipsize(subtitle_lbl, 1i32)
         widget_add_css_class_s(subtitle_lbl, "caption")
         widget_add_css_class_s(subtitle_lbl, "dim-label")
         Shim.box_append(title_box, title_lbl)
@@ -3687,8 +3835,9 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         let recents_pop = Shim.popover_new()
         let recents_root = Shim.box_new(1i32, 6i32)
         Shim.widget_set_margins(recents_root, 8i32, 8i32, 8i32, 8i32)
-        let recent_search = Shim.entry_new()
-        Shim.entry_set_placeholder(recent_search, "Search recent files")
+        let recent_search = search_entry_new_s()
+        search_entry_set_placeholder_s(recent_search, "Search recent files")
+        accessible_label_s(recent_search, "Search recent files")
         Shim.entry_connect_changed(recent_search, SLOT_RECENTS_SEARCH)
         let recent_list = Shim.box_new(1i32, 2i32)
         let recent_scroll = Shim.scrolled_window_new()
@@ -3717,17 +3866,13 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         Shim.box_append(recents_root, recent_open_btn)
         Shim.popover_set_child(recents_pop, recents_root)
         Shim.popover_connect_show(recents_pop, SLOT_RECENTS_SHOW)
-        let open_btn = Shim.menu_button_new()
-        menu_button_set_icon_s(open_btn, "document-open-symbolic")
-        button_set_tooltip_s(open_btn, "Open")
-        Shim.menu_button_set_popover(open_btn, recents_pop)
-        let new_btn = action_icon_button_new_s("tab-new-symbolic", "new")
-        button_set_tooltip_s(new_btn, "New Window")
-        Shim.header_bar_pack_start(header, new_btn)
+        let open_btn = header_menu_button("document-open-symbolic", "Open", recents_pop)
+
+        Shim.header_bar_pack_start(header, header_icon_button("tab-new-symbolic", "new", "New Window"))
         Shim.header_bar_pack_start(header, open_btn)
         // Save split button: Save + attached export menu (§2/§9).
         let save_btn = action_button_new_s("Save", "save")
-        button_set_tooltip_s(save_btn, "Save")
+        a11y_button(save_btn, "Save")
         let save_as_btn = action_button_new_s("Save As…", "save_as")
         let export_pop = Shim.popover_new()
         let export_box = Shim.box_new(1i32, 2i32)
@@ -3738,23 +3883,20 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         Shim.box_append(export_box, action_button_new_s("Advanced Export…", "export_advanced"))
         Shim.box_append(export_box, action_button_new_s("Copy HTML", "copy_html"))
         Shim.popover_set_child(export_pop, export_box)
-        let export_btn = Shim.menu_button_new()
-        menu_button_set_icon_s(export_btn, "pan-down-symbolic")
-        button_set_tooltip_s(export_btn, "Save and Export")
-        Shim.menu_button_set_popover(export_btn, export_pop)
+        let export_btn = header_menu_button("pan-down-symbolic", "Save and Export", export_pop)
         let save_group = Shim.box_new(0i32, 0i32)
         widget_add_css_class_s(save_group, "linked")
         Shim.box_append(save_group, save_btn)
         Shim.box_append(save_group, export_btn)
         Shim.header_bar_pack_start(header, save_group)
-        // Undo/Redo and Recoveries live in the main menu.
+        // Undo/Redo and Recoveries live in the main menu / as a compact icon.
         let undo_btn = action_button_new_s("Undo", "undo")
         let redo_btn = action_button_new_s("Redo", "redo")
-        let preview_toggle_btn = toggle_icon_action_new_s("view-right-pane-symbolic", "toggle_preview")
-        button_set_tooltip_s(preview_toggle_btn, "Preview")
+        let recovery_hdr_btn = header_icon_button("document-revert-symbolic", "recovery_open", "Recoveries")
+        Shim.header_bar_pack_start(header, recovery_hdr_btn)
+        let preview_toggle_btn = header_icon_toggle("view-paged-symbolic", "toggle_preview", "Preview")
         Shim.widget_set_visible(preview_toggle_btn, 0i32)
-        let search_toggle_btn = toggle_icon_action_new_s("edit-find-symbolic", "toggle_search")
-        button_set_tooltip_s(search_toggle_btn, "Find")
+        let search_toggle_btn = header_icon_toggle("edit-find-symbolic", "toggle_search", "Find")
         let focus_btn = toggle_action_new_s("Focus", "focus_mode")
         let hemingway_btn = toggle_action_new_s("Hemingway", "hemingway_mode")
         let code_btn = toggle_action_new_s("Code", "code_mode")
@@ -3764,11 +3906,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         let layout_pop = Shim.popover_new()
         let layout_box = Shim.box_new(1i32, 2i32)
         Shim.popover_set_child(layout_pop, layout_box)
-        Shim.popover_connect_show(layout_pop, SLOT_LAYOUT_SHOW)
-        let layout_btn = Shim.menu_button_new()
-        menu_button_set_icon_s(layout_btn, "view-right-pane-symbolic")
-        button_set_tooltip_s(layout_btn, "Preview Layout")
-        Shim.menu_button_set_popover(layout_btn, layout_pop)
+        let layout_btn = header_menu_button("view-right-pane-symbolic", "Preview Layout", layout_pop)
 
         // Main menu: appearance selector + app surfaces (§9).
         let main_menu_pop = Shim.popover_new()
@@ -3846,10 +3984,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         Shim.scrolled_window_set_policy(menu_scroll, 2i32, 1i32)
         Shim.widget_set_size_request(menu_scroll, 290i32, 620i32)
         Shim.popover_set_child(main_menu_pop, menu_scroll)
-        let main_menu_btn = Shim.menu_button_new()
-        menu_button_set_icon_s(main_menu_btn, "open-menu-symbolic")
-        button_set_tooltip_s(main_menu_btn, "Main Menu")
-        Shim.menu_button_set_popover(main_menu_btn, main_menu_pop)
+        let main_menu_btn = header_menu_button("open-menu-symbolic", "Main Menu", main_menu_pop)
         let scheme_btns: Vec<u64> = [scheme_system_btn, scheme_light_btn, scheme_sepia_btn, scheme_dark_btn]
         let fullscreen_btn = action_icon_button_new_s("view-restore-symbolic", "exit_fullscreen")
         button_set_tooltip_s(fullscreen_btn, "Leave fullscreen")
@@ -3939,17 +4074,21 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         Shim.paned_set_position(hpaned, 1000000i32)
 
         // Search bar: find row + revealed replace row.
-        let find_entry = Shim.entry_new()
-        Shim.entry_set_placeholder(find_entry, "Find")
+        let find_entry = search_entry_new_s()
+        search_entry_set_placeholder_s(find_entry, "Find")
+        accessible_label_s(find_entry, "Find")
         Shim.widget_set_expand(find_entry, 1i32, 0i32)
         Shim.entry_connect_changed(find_entry, SLOT_SEARCH_ENTRY)
         Shim.entry_connect_activate(find_entry, SLOT_SEARCH_ACTIVATE)
-        let prev_btn = action_button_new_s("↑", "search_prev")
-        let next_btn = action_button_new_s("↓", "search_next")
+        let prev_btn = header_icon_button("go-up-symbolic", "search_prev", "Previous Match")
+        let next_btn = header_icon_button("go-down-symbolic", "search_next", "Next Match")
         let case_btn = toggle_action_new_s("aA", "search_case")
+        a11y_button(case_btn, "Match Case")
         let regex_btn = toggle_action_new_s("(.*)", "search_regex")
-        let replace_toggle_btn = toggle_action_new_s("⇄", "search_replace_mode")
-        let search_close_btn = action_button_new_s("×", "search_close")
+        a11y_button(regex_btn, "Regular Expressions")
+        let replace_toggle_btn = toggle_icon_action_new_s("edit-find-replace-symbolic", "search_replace_mode")
+        a11y_button(replace_toggle_btn, "Toggle Replace")
+        let search_close_btn = header_icon_button("window-close-symbolic", "search_close", "Close Search")
         let search_row1 = Shim.box_new(0i32, 4i32)
         Shim.box_append(search_row1, find_entry)
         Shim.box_append(search_row1, prev_btn)
@@ -3961,6 +4100,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
 
         let replace_entry = Shim.entry_new()
         Shim.entry_set_placeholder(replace_entry, "Replace with")
+        accessible_label_s(replace_entry, "Replace with")
         Shim.widget_set_expand(replace_entry, 1i32, 0i32)
         Shim.entry_connect_changed(replace_entry, SLOT_REPLACE_ENTRY)
         let replace_btn = action_button_new_s("Replace", "search_replace")
@@ -3974,6 +4114,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         Shim.revealer_set_reveal_child(replace_revealer, 0i32)
         Shim.revealer_set_transition(replace_revealer, 5i32, 160u32)
         let search_box = Shim.box_new(1i32, 4i32)
+        widget_add_css_class_s(search_box, "gr-search-card")
         Shim.box_append(search_box, search_row1)
         Shim.box_append(search_box, replace_revealer)
         Shim.widget_set_margins(search_box, 6i32, 6i32, 12i32, 12i32)
@@ -4014,12 +4155,16 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         // (`03-behavior/05-statistics.md`).
         let stats_pop = Shim.popover_new()
         Shim.popover_set_position(stats_pop, 2i32)
+        Shim.widget_set_align(stats_pop, 2i32, 3i32)
         let stats_box = Shim.box_new(1i32, 2i32)
         Shim.widget_set_margins(stats_box, 8i32, 8i32, 8i32, 8i32)
         Shim.popover_set_child(stats_pop, stats_box)
         let stats_btn = Shim.menu_button_new()
         menu_button_set_label_s(stats_btn, "0 Words")
+        menu_button_set_always_show_arrow_s(stats_btn, false)
         Shim.menu_button_set_popover(stats_btn, stats_pop)
+        a11y_button(stats_btn, "Statistics")
+        accessible_description_s(stats_btn, "Statistics")
         Shim.widget_set_align(stats_btn, 2i32, 2i32)
         Shim.widget_set_margins(stats_btn, 0i32, 6i32, 0i32, 6i32)
         let stats_revealer = Shim.revealer_new()
@@ -4040,6 +4185,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
             while tc <= 6u64 {
                 let act = "table_${tr}_${tc}"
                 let cell_btn = action_button_new_s("${tr}×${tc}", act)
+                a11y_button(cell_btn, "Insert ${tr} by ${tc} table")
                 Shim.widget_set_size_request(cell_btn, 30i32, 26i32)
                 Shim.box_append(trow, cell_btn)
                 tc += 1u64
@@ -4052,19 +4198,20 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         menu_button_set_label_s(table_btn, "Table")
         button_set_tooltip_s(table_btn, "Table")
         Shim.menu_button_set_popover(table_btn, table_pop)
+        a11y_button(table_btn, "Table")
         let toolbar_row = Shim.box_new(0i32, 4i32)
         widget_add_css_class_s(toolbar_row, "toolbar-row")
-        Shim.box_append(toolbar_row, tool_button_s("B", "fmt_bold", "Bold"))
-        Shim.box_append(toolbar_row, tool_button_s("I", "fmt_italic", "Italic"))
-        Shim.box_append(toolbar_row, tool_button_s("S", "fmt_strike", "Strikethrough"))
-        Shim.box_append(toolbar_row, tool_button_s("H", "fmt_heading", "Heading"))
-        Shim.box_append(toolbar_row, tool_button_s("•", "fmt_bullet", "Bulleted List"))
-        Shim.box_append(toolbar_row, tool_button_s("1.", "fmt_numbered", "Numbered List"))
-        Shim.box_append(toolbar_row, tool_button_s("☐", "fmt_checklist", "Checklist"))
-        let tb_quote = tool_button_s("\"", "fmt_quote", "Block Quote")
-        let tb_code = tool_button_s("</>", "fmt_code", "Code")
-        let tb_link = tool_button_s("[]", "fmt_link", "Link")
-        let tb_image = tool_button_s("Img", "fmt_image", "Image")
+        Shim.box_append(toolbar_row, toolbar_button("B", "fmt_bold", "Bold"))
+        Shim.box_append(toolbar_row, toolbar_button("I", "fmt_italic", "Italic"))
+        Shim.box_append(toolbar_row, toolbar_button("S", "fmt_strike", "Strikethrough"))
+        Shim.box_append(toolbar_row, toolbar_button("H", "fmt_heading", "Heading"))
+        Shim.box_append(toolbar_row, toolbar_button("•", "fmt_bullet", "Bulleted List"))
+        Shim.box_append(toolbar_row, toolbar_button("1.", "fmt_numbered", "Numbered List"))
+        Shim.box_append(toolbar_row, toolbar_button("☐", "fmt_checklist", "Checklist"))
+        let tb_quote = toolbar_button("\"", "fmt_quote", "Block Quote")
+        let tb_code = toolbar_button("</>", "fmt_code", "Code")
+        let tb_link = toolbar_button("[]", "fmt_link", "Link")
+        let tb_image = toolbar_button("Img", "fmt_image", "Image")
         Shim.box_append(toolbar_row, tb_quote)
         Shim.box_append(toolbar_row, tb_code)
         Shim.box_append(toolbar_row, tb_link)
@@ -4160,6 +4307,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
             replace_btn: replace_btn,
             replace_all_btn: replace_all_btn,
             search_toggle_btn: search_toggle_btn,
+            recovery_hdr_btn: recovery_hdr_btn,
             replace_toggle_btn: replace_toggle_btn,
             preview_toggle_btn: preview_toggle_btn,
             focus_btn: focus_btn,
@@ -4220,6 +4368,7 @@ needs { Shim, std.sys.Fs, std.sys.Env } {
         if is_narrow_layout(init_width) {
             if h.save_group != 0u64 { Shim.widget_set_visible(h.save_group, 0i32) }
             if h.layout_btn != 0u64 { Shim.widget_set_visible(h.layout_btn, 0i32) }
+            if h.recovery_hdr_btn != 0u64 { Shim.widget_set_visible(h.recovery_hdr_btn, 0i32) }
             if h.search_toggle_btn != 0u64 { Shim.widget_set_visible(h.search_toggle_btn, 0i32) }
             if h.preview_toggle_btn != 0u64 { Shim.widget_set_visible(h.preview_toggle_btn, 1i32) }
         }
