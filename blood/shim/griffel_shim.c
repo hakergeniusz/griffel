@@ -545,6 +545,27 @@ static void gr_emit(uint32_t kind, uint32_t slot, int64_t a, int64_t b, const ch
     blood_gobj_push_event(kind, slot, a, b, text, text ? strlen(text) : 0u);
 }
 
+/* Wake the pull-event loop from a worker thread or a debounce timer without
+   touching GTK. EV_WAKE (9) is ignored by Blood's event dispatcher. */
+void gr_scan_wake(void) {
+    blood_gobj_push_event(9u, 0u, 0, 0, NULL, 0);
+    g_main_context_wakeup(NULL);
+}
+
+static gboolean gr_wake_timeout_cb(gpointer data) {
+    (void)data;
+    gr_scan_wake();
+    return 0; /* G_SOURCE_REMOVE */
+}
+
+void gr_wake_after_ms(uint32_t ms) {
+    if (ms == 0u) {
+        gr_scan_wake();
+        return;
+    }
+    g_timeout_add(ms, gr_wake_timeout_cb, NULL);
+}
+
 /* Every widget belongs to the toplevel window / auxiliary dialog that carries
    its window context id; callbacks derive the context from the widget tree. */
 static uint64_t gr_ctx_of_widget(GtkWidget *widget) {

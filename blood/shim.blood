@@ -2,6 +2,11 @@
 /// libspelling, GSettings, clipboard and file dialogs.
 namespace griffel
 
+/// Thread-safe wakeup used by the persistent scan workers.
+pub shareable extern service ScanWake {
+    fn wake() = "gr_scan_wake"
+}
+
 pub extern service Shim {
     fn app_new(app_id: [u8]) -> u64 = "gr_app_new"
     fn app_activate(app: u64) = "gr_app_activate"
@@ -155,6 +160,7 @@ pub extern service Shim {
     fn view_cursor_rect(view: u64, buf: u64, mut x: i32, mut y: i32, mut w: i32, mut h: i32) -> i32 = "gr_view_cursor_rect"
     fn widget_shake(w: u64) = "gr_widget_shake"
     fn monotonic_ms() -> u64 = "gr_monotonic_ms"
+    fn wake_after_ms(ms: u32) = "gr_wake_after_ms"
 
     fn web_view_new() -> u64 = "gr_web_view_new"
     fn web_view_set_security(v: u64, allow_js: i32, allow_local_files: i32) = "gr_web_view_set_security"
@@ -223,6 +229,10 @@ pub extern service Shim {
     fn file_unwatch(ctx: u64) = "gr_file_unwatch"
     fn dict_lookup_async(slot: u32, word: [u8]) = "gr_dict_lookup_async"
     fn peek_math_picture(formula: [u8], display: i32, mut out: u64) -> i32 = "gr_peek_math_picture"
+}
+
+pub fn wake_after_ms_s(ms: u64) needs { Shim } {
+    if ms == 0u64 { Shim.wake_after_ms(0u32) } else { Shim.wake_after_ms(ms.to_u32()) }
 }
 
 pub fn app_new_s(id: str) -> u64 needs { Shim } {
