@@ -28,6 +28,10 @@ extern unsigned int g_list_model_get_n_items(gpointer model);
 extern gpointer g_list_model_get_item(gpointer model, unsigned int position);
 typedef struct _GCancellable GCancellable;
 typedef struct _GFile GFile;
+typedef struct _GFileMonitor GFileMonitor;
+typedef struct _GFileInfo GFileInfo;
+typedef struct _GDateTime GDateTime;
+typedef struct _GParamSpec GParamSpec;
 typedef struct _GSettings GSettings;
 typedef struct _GtkWidget GtkWidget;
 typedef struct _GtkWindow GtkWindow;
@@ -70,6 +74,12 @@ typedef struct _GtkTextMark GtkTextMark;
 typedef struct _GtkTextView GtkTextView;
 typedef struct _GtkEventController GtkEventController;
 typedef struct _GtkEventControllerKey GtkEventControllerKey;
+typedef struct _GMenu GMenu;
+typedef struct _GMenuItem GMenuItem;
+typedef struct _GMenuModel GMenuModel;
+typedef struct _GVariant GVariant;
+typedef struct _GSimpleAction GSimpleAction;
+typedef struct _GSimpleActionGroup GSimpleActionGroup;
 
 extern void blood_gobj_push_event(uint32_t kind, uint32_t slot, int64_t a, int64_t b,
                                   const char *text_ptr, size_t text_len);
@@ -132,6 +142,60 @@ extern void g_free(void *mem);
 extern char *g_file_get_path(GFile *file);
 extern GFile *g_file_new_for_path(const char *path);
 extern gboolean g_app_info_launch_default_for_uri(const char *uri, gpointer context, GError **error);
+
+/* File monitoring, file metadata/xattrs, ids and time. */
+extern GFileMonitor *g_file_monitor_file(GFile *file, int flags, GCancellable *c, GError **error);
+extern gboolean g_file_monitor_cancel(GFileMonitor *monitor);
+extern GFileInfo *g_file_query_info(GFile *file, const char *attributes, int flags,
+                                    GCancellable *c, GError **error);
+extern const char *g_file_info_get_attribute_string(GFileInfo *info, const char *attribute);
+extern gboolean g_file_set_attribute_string(GFile *file, const char *attribute, const char *value,
+                                            int flags, GCancellable *c, GError **error);
+extern GDateTime *g_date_time_new_now_utc(void);
+extern gchar *g_date_time_format(GDateTime *dt, const char *format);
+extern void g_date_time_unref(GDateTime *dt);
+extern gchar *g_uuid_string_random(void);
+extern unsigned int g_source_remove(unsigned int tag);
+
+/* Context menu / action groups / pointer hit testing. */
+extern void gtk_text_view_set_extra_menu(GtkTextView *view, gpointer menu);
+extern void gtk_widget_insert_action_group(GtkWidget *widget, const char *name, gpointer group);
+extern GtkEventController *gtk_gesture_click_new(void);
+extern void gtk_gesture_single_set_button(gpointer gesture, unsigned int button);
+extern gboolean gtk_text_view_get_iter_at_location(GtkTextView *view, GtkTextIter *iter, int x, int y);
+extern void gtk_text_view_window_to_buffer_coords(GtkTextView *view, int win_type,
+                                                  int wx, int wy, int *bx, int *by);
+
+/* GMenu / GAction context menu. */
+extern GSimpleActionGroup *g_simple_action_group_new(void);
+extern GSimpleAction *g_simple_action_new(const char *name, const void *param_type);
+extern void g_action_map_add_action(gpointer action_map, GSimpleAction *action);
+extern void g_variant_unref(GVariant *v);
+extern GMenu *g_menu_new(void);
+extern void g_menu_append(GMenu *menu, const char *label, const char *detailed_action);
+extern void g_menu_append_submenu(GMenu *menu, const char *label, GMenuModel *submenu);
+extern void g_menu_append_section(GMenu *menu, const char *label, GMenuModel *section);
+extern void g_menu_remove_all(GMenu *menu);
+extern GMenuItem *g_menu_item_new(const char *label, const char *detailed_action);
+extern void g_menu_item_set_action_and_target_value(GMenuItem *item, const char *action, GVariant *target);
+extern void g_menu_item_set_attribute_value(GMenuItem *item, const char *attribute, GVariant *value);
+extern void g_menu_append_item(GMenu *menu, GMenuItem *item);
+extern GVariant *g_variant_new_string(const char *s);
+extern GVariant *g_variant_new_boolean(int b);
+extern const char *g_variant_get_string(GVariant *v, size_t *length);
+extern void g_strfreev(char **str_array);
+
+/* Text tag hit testing for the misspelled-word context range. */
+extern gboolean gtk_text_iter_has_tag(const GtkTextIter *iter, GtkTextTag *tag);
+extern gboolean gtk_text_iter_starts_tag(const GtkTextIter *iter, GtkTextTag *tag);
+extern gboolean gtk_text_iter_ends_tag(const GtkTextIter *iter, GtkTextTag *tag);
+extern gboolean gtk_text_iter_backward_to_tag_toggle(GtkTextIter *iter, GtkTextTag *tag);
+extern gboolean gtk_text_iter_forward_to_tag_toggle(GtkTextIter *iter, GtkTextTag *tag);
+extern gboolean gtk_text_iter_starts_word(const GtkTextIter *iter);
+extern gboolean gtk_text_iter_ends_word(const GtkTextIter *iter);
+extern gboolean gtk_text_iter_backward_word_start(GtkTextIter *iter);
+extern gboolean gtk_text_iter_forward_word_end(GtkTextIter *iter);
+extern int gtk_text_iter_get_offset(const GtkTextIter *iter);
 
 extern GSettings *g_settings_new(const char *schema_id);
 extern gboolean g_settings_get_boolean(GSettings *s, const char *key);
@@ -367,13 +431,28 @@ enum {
     GR_SLOT_SEARCH_ENTRY = 20u,
     GR_SLOT_REPLACE_ENTRY = 21u,
     GR_SLOT_SEARCH_ACTIVATE = 22u,
+    GR_SLOT_SPELL_LANG = 52u,
+    GR_SLOT_RECOVERY_DIALOG_CLOSE = 53u,
 };
+
+/* GFileMonitorEvent values (gio/gioenums.h), repeated for the headerless shim. */
+enum {
+    GR_FM_CHANGED = 0,
+    GR_FM_CHANGES_DONE = 1,
+    GR_FM_DELETED = 2,
+    GR_FM_CREATED = 3,
+    GR_FM_ATTRIBUTE_CHANGED = 4,
+    GR_FM_MOVED = 7,
+    GR_FM_RENAMED = 8,
+};
+#define GR_FILE_MONITOR_WATCH_MOVES (1 << 3)
 
 static gboolean gr_view_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
                                unsigned int keycode, unsigned int state, gpointer data);
 static gboolean gr_window_key_cb(GtkEventControllerKey *ctrl, unsigned int keyval,
                                  unsigned int keycode, unsigned int state, gpointer data);
 static void gr_install_key_controller(GtkWidget *view);
+static void gr_spell_install_view(GtkWidget *view, GtkTextBuffer *buffer);
 
 static char *gr_str(const uint8_t *ptr, size_t len) {
     char *s = (char *)malloc(len + 1u);
@@ -637,6 +716,15 @@ void gr_box_append(uint64_t box, uint64_t child) {
 }
 void gr_box_remove(uint64_t box, uint64_t child) {
     if (box) gtk_box_remove((GtkWidget *)(uintptr_t)box, (GtkWidget *)(uintptr_t)child);
+}
+void gr_box_clear(uint64_t box) {
+    if (!box) return;
+    GtkWidget *b = (GtkWidget *)(uintptr_t)box;
+    for (;;) {
+        GtkWidget *child = gtk_widget_get_first_child(b);
+        if (!child) break;
+        gtk_box_remove(b, child);
+    }
 }
 uint64_t gr_paned_new(int32_t vertical) {
     return (uint64_t)(uintptr_t)gtk_paned_new(vertical ? 1 : 0);
@@ -1008,6 +1096,7 @@ static gboolean gr_emit_ctrl_shortcut(unsigned int keyval, unsigned int state) {
     else if (!shift && lower == 'b') action = 30;
     else if (!shift && lower == 'i') action = 31;
     else if (!shift && lower == 'u') action = 34;
+    else if (!shift && lower == ',') action = 60;
     else if (!shift && keyval >= '1' && keyval <= '6') action = 50 + (int64_t)(keyval - '1');
     if (action == 0) return 0;
     gr_emit(GR_EV_PRESS, GR_SLOT_KEY, action, (int64_t)keyval, NULL);
@@ -1093,6 +1182,11 @@ static gboolean gr_window_key_cb(GtkEventControllerKey *ctrl, unsigned int keyva
         gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 18, (int64_t)keyval, NULL);
         return 1;
     }
+    /* F8 toggles Code Mode (reference app.rs: F8). */
+    if (keyval == 0xffc7u && (state & 7u) == 0u) {
+        gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 29, (int64_t)keyval, NULL);
+        return 1;
+    }
     if (keyval == 0xffc8u && (state & 7u) == 0u) {
         gr_emit(GR_EV_PRESS, GR_SLOT_KEY, 19, (int64_t)keyval, NULL);
         return 1;
@@ -1167,6 +1261,7 @@ uint64_t gr_source_view_new(uint64_t buf) {
     gtk_text_view_set_pixels_above_lines(view, 4);
     gtk_text_view_set_pixels_below_lines(view, 4);
     gr_install_key_controller(view);
+    gr_spell_install_view(view, (GtkTextBuffer *)(uintptr_t)buf);
     return (uint64_t)(uintptr_t)view;
 }
 
@@ -1537,11 +1632,23 @@ typedef struct {
     void (*adapter_set_enabled)(void *adapter, int enabled);
     int (*adapter_get_enabled)(void *adapter);
     const char *(*adapter_get_language)(void *adapter);
+    void (*adapter_set_language)(void *adapter, const char *language);
+    void *(*adapter_get_menu_model)(void *adapter);
+    void (*adapter_update_corrections)(void *adapter);
+    void *(*adapter_get_tag)(void *adapter);
+    char **(*checker_list_corrections)(void *checker, const char *word);
+    int (*checker_check_word)(void *checker, const char *word, long word_len);
+    void (*checker_add_word)(void *checker, const char *word);
+    void (*checker_ignore_word)(void *checker, const char *word);
 } GrSpellApi;
 
 static GrSpellApi gr_spell_api;
 static int gr_spell_state = -1;
 static void *gr_spell_checker = NULL;
+static char gr_spell_default_lang[128] = "en_US";
+/* While Blood drives a property change (initial language, file load, header
+   toggle), the matching notify callback must not echo an event back. */
+static int gr_spell_guard = 0;
 
 static void gr_spell_log_ignore(const char *domain, unsigned int level, const char *message, void *data) {
     (void)domain; (void)level; (void)message; (void)data;
@@ -1577,6 +1684,16 @@ static int gr_spell_init_inner(void) {
     if (!gr_spell_resolve(mod, "spelling_text_buffer_adapter_set_enabled", &gr_spell_api.adapter_set_enabled)) return 0;
     if (!gr_spell_resolve(mod, "spelling_text_buffer_adapter_get_enabled", &gr_spell_api.adapter_get_enabled)) return 0;
     if (!gr_spell_resolve(mod, "spelling_text_buffer_adapter_get_language", &gr_spell_api.adapter_get_language)) return 0;
+    /* Menu/language/correction entry points are optional additions: an older
+       libspelling without them still gets basic underlining and toggling. */
+    gr_spell_resolve(mod, "spelling_text_buffer_adapter_set_language", &gr_spell_api.adapter_set_language);
+    gr_spell_resolve(mod, "spelling_text_buffer_adapter_get_menu_model", &gr_spell_api.adapter_get_menu_model);
+    gr_spell_resolve(mod, "spelling_text_buffer_adapter_update_corrections", &gr_spell_api.adapter_update_corrections);
+    gr_spell_resolve(mod, "spelling_text_buffer_adapter_get_tag", &gr_spell_api.adapter_get_tag);
+    gr_spell_resolve(mod, "spelling_checker_list_corrections", &gr_spell_api.checker_list_corrections);
+    gr_spell_resolve(mod, "spelling_checker_check_word", &gr_spell_api.checker_check_word);
+    gr_spell_resolve(mod, "spelling_checker_add_word", &gr_spell_api.checker_add_word);
+    gr_spell_resolve(mod, "spelling_checker_ignore_word", &gr_spell_api.checker_ignore_word);
     void *provider = gr_spell_api.provider_get_default();
     if (!provider) return 0;
     char chosen[128];
@@ -1608,6 +1725,8 @@ static int gr_spell_init_inner(void) {
     }
     if (!chosen[0]) strncpy(chosen, "en_US", sizeof(chosen) - 1u);
     chosen[sizeof(chosen) - 1u] = 0;
+    strncpy(gr_spell_default_lang, chosen, sizeof(gr_spell_default_lang) - 1u);
+    gr_spell_default_lang[sizeof(gr_spell_default_lang) - 1u] = 0;
     void *checker = gr_spell_api.checker_new(provider, chosen);
     if (!checker) return 0;
     gr_spell_checker = checker;
@@ -1636,6 +1755,9 @@ int32_t gr_spellcheck_available(void) {
     return gr_spell_init() ? 1 : 0;
 }
 
+static void gr_spell_lang_notify(gpointer obj, GParamSpec *ps, gpointer ud);
+static void gr_spell_enabled_notify(gpointer obj, GParamSpec *ps, gpointer ud);
+
 uint64_t gr_spellcheck_attach(uint64_t buf, int32_t enabled) {
     if (!buf || !gr_spell_init()) return 0u;
     GtkTextBuffer *tb = (GtkTextBuffer *)(uintptr_t)buf;
@@ -1646,25 +1768,504 @@ uint64_t gr_spellcheck_attach(uint64_t buf, int32_t enabled) {
     }
     unsigned int saved_fatal = g_log_set_always_fatal(0u);
     void *adapter = gr_spell_api.adapter_new((void *)tb, gr_spell_checker);
-    if (adapter) gr_spell_api.adapter_set_enabled(adapter, enabled != 0);
+    if (adapter) {
+        /* Make the language submenu's radio reflect the auto-selected default
+           and give the adapter an explicit language before the menu opens. */
+        if (gr_spell_api.adapter_set_language) {
+            gr_spell_guard = 1;
+            gr_spell_api.adapter_set_language(adapter, gr_spell_default_lang);
+            gr_spell_guard = 0;
+        }
+        gr_spell_api.adapter_set_enabled(adapter, enabled != 0);
+        g_signal_connect_data(adapter, "notify::language",
+                              (GCallback)gr_spell_lang_notify, NULL, NULL, 0);
+        g_signal_connect_data(adapter, "notify::enabled",
+                              (GCallback)gr_spell_enabled_notify, NULL, NULL, 0);
+    }
     g_log_set_always_fatal(saved_fatal);
     if (!adapter) return 0u;
     g_object_set_data_full((gpointer)tb, "gr-spell-adapter", adapter, gr_spell_adapter_destroy);
     return (uint64_t)(uintptr_t)adapter;
 }
 
+/* Menu-driven language/enabled changes (the built-in libspelling context
+   menu activates the adapter's own GActionGroup) are forwarded to Blood so
+   the headerbar toggle and per-file metadata stay in sync. */
+static void gr_spell_lang_notify(gpointer obj, GParamSpec *ps, gpointer ud) {
+    (void)ps; (void)ud;
+    if (gr_spell_guard) return;
+    const char *lang = gr_spell_api.adapter_get_language
+        ? gr_spell_api.adapter_get_language(obj) : NULL;
+    gr_emit(GR_EV_VALUE_CHANGED, GR_SLOT_SPELL_LANG, 0, 0, lang ? lang : "");
+}
+
+static void gr_spell_enabled_notify(gpointer obj, GParamSpec *ps, gpointer ud) {
+    (void)ps; (void)ud;
+    if (gr_spell_guard) return;
+    int on = gr_spell_api.adapter_get_enabled ? gr_spell_api.adapter_get_enabled(obj) : 1;
+    gr_emit(GR_EV_TOGGLED, GR_SLOT_ACTION, on ? 1 : 0, 0, "toggle_spell");
+}
+
+/* ---- Reference-style spelling context menu (editor/menu.rs) -------------
+   The libspelling adapter draws the underlines; the menu itself is built here
+   so suggestions work even where the adapter's own corrections GMenuModel is
+   not populated by synthetic/headless input. Actions mutate the buffer/checker
+   directly; the resulting "changed"/notify signals flow back to Blood. */
+
+static GtkWidget *gr_ctx_view = NULL;
+static GMenu *gr_ctx_root = NULL;
+static int gr_ctx_start = 0;
+static int gr_ctx_end = 0;
+static char gr_ctx_word[256] = "";
+
+static void gr_ctx_suggest_cb(GSimpleAction *action, GVariant *param, gpointer ud) {
+    (void)action; (void)ud;
+    if (!gr_ctx_view || !param) return;
+    const char *word = g_variant_get_string(param, NULL);
+    GtkTextBuffer *b = gtk_text_view_get_buffer((GtkTextView *)gr_ctx_view);
+    if (!b || !word || !word[0]) return;
+    GtkTextIter s, e;
+    gtk_text_buffer_get_iter_at_offset(b, &s, gr_ctx_start);
+    gtk_text_buffer_get_iter_at_offset(b, &e, gr_ctx_end);
+    gtk_text_buffer_begin_user_action(b);
+    gtk_text_buffer_delete(b, &s, &e);
+    GtkTextIter at;
+    gtk_text_buffer_get_iter_at_offset(b, &at, gr_ctx_start);
+    gtk_text_buffer_insert(b, &at, word, -1);
+    gtk_text_buffer_end_user_action(b);
+}
+
+static void gr_ctx_add_cb(GSimpleAction *action, GVariant *param, gpointer ud) {
+    (void)action; (void)param; (void)ud;
+    if (gr_ctx_word[0] && gr_spell_checker && gr_spell_api.checker_add_word) {
+        gr_spell_api.checker_add_word(gr_spell_checker, gr_ctx_word);
+    }
+}
+
+static void gr_ctx_ignore_cb(GSimpleAction *action, GVariant *param, gpointer ud) {
+    (void)action; (void)param; (void)ud;
+    if (gr_ctx_word[0] && gr_spell_checker && gr_spell_api.checker_ignore_word) {
+        gr_spell_api.checker_ignore_word(gr_spell_checker, gr_ctx_word);
+    }
+}
+
+static void gr_ctx_spell_cb(GSimpleAction *action, GVariant *param, gpointer ud) {
+    (void)action; (void)param; (void)ud;
+    if (!gr_ctx_view) return;
+    GtkTextBuffer *b = gtk_text_view_get_buffer((GtkTextView *)gr_ctx_view);
+    void *adapter = b ? g_object_get_data((gpointer)b, "gr-spell-adapter") : NULL;
+    if (!adapter || !gr_spell_api.adapter_set_enabled) return;
+    int on = gr_spell_api.adapter_get_enabled ? gr_spell_api.adapter_get_enabled(adapter) : 1;
+    /* No guard: the notify::enabled callback forwards the change to Blood. */
+    gr_spell_api.adapter_set_enabled(adapter, on ? 0 : 1);
+}
+
+static void gr_ctx_language_cb(GSimpleAction *action, GVariant *param, gpointer ud) {
+    (void)action; (void)ud;
+    if (!gr_ctx_view) return;
+    GtkTextBuffer *b = gtk_text_view_get_buffer((GtkTextView *)gr_ctx_view);
+    void *adapter = b ? g_object_get_data((gpointer)b, "gr-spell-adapter") : NULL;
+    if (!adapter || !gr_spell_api.adapter_set_language) return;
+    const char *code = param ? g_variant_get_string(param, NULL) : "";
+    /* No guard: notify::language persists the choice to file metadata. */
+    gr_spell_api.adapter_set_language(adapter, (code && code[0]) ? code : gr_spell_default_lang);
+}
+
+static void gr_ctx_noop_cb(GSimpleAction *action, GVariant *param, gpointer ud) {
+    (void)action; (void)param; (void)ud;
+}
+
+/* GMenu labels interpret '_' as a mnemonic; double it so language codes such
+   as en_US render literally. Caller frees the returned string. */
+static char *gr_menu_escape(const char *s) {
+    size_t extra = 0;
+    for (const char *p = s; *p; p++) if (*p == '_') extra++;
+    size_t n = strlen(s) + extra;
+    char *out = (char *)malloc(n + 1u);
+    if (!out) return NULL;
+    size_t j = 0;
+    for (const char *p = s; *p; p++) {
+        if (*p == '_') out[j++] = '_';
+        out[j++] = *p;
+    }
+    out[j] = 0;
+    return out;
+}
+
+static void gr_ctx_add_string_item(GMenu *menu, const char *label,
+                                   const char *action, const char *target) {
+    char *escaped = gr_menu_escape(label ? label : "");
+    GMenuItem *item = g_menu_item_new(escaped ? escaped : label, NULL);
+    free(escaped);
+    /* The setter sinks the floating GVariant reference. */
+    g_menu_item_set_action_and_target_value(item, action,
+                                            g_variant_new_string(target ? target : ""));
+    g_menu_append_item(menu, item);
+    g_object_unref(item);
+}
+
+/* Rebuild the extra menu for the word at `iter` (called on every right press,
+   before GTK opens the default context menu). */
+static void gr_ctx_rebuild(GtkWidget *view, GtkTextIter *iter) {
+    if (!gr_ctx_root) return;
+    GtkTextBuffer *b = gtk_text_view_get_buffer((GtkTextView *)view);
+    void *adapter = b ? g_object_get_data((gpointer)b, "gr-spell-adapter") : NULL;
+
+    gr_ctx_word[0] = 0;
+    gr_ctx_start = 0;
+    gr_ctx_end = 0;
+    gboolean misspelled = 0;
+    GtkTextTag *tag = (adapter && gr_spell_api.adapter_get_tag)
+        ? (GtkTextTag *)gr_spell_api.adapter_get_tag(adapter) : NULL;
+    gboolean on_tag = (tag && iter) ? gtk_text_iter_has_tag(iter, tag) : 0;
+    if (on_tag) {
+        /* Exact misspelled-tag range (the reference behavior). */
+        GtkTextIter s = *iter;
+        GtkTextIter e = *iter;
+        if (!gtk_text_iter_starts_tag(&s, tag))
+            gtk_text_iter_backward_to_tag_toggle(&s, tag);
+        if (!gtk_text_iter_ends_tag(&e, tag))
+            gtk_text_iter_forward_to_tag_toggle(&e, tag);
+        gr_ctx_start = gtk_text_iter_get_offset(&s);
+        gr_ctx_end = gtk_text_iter_get_offset(&e);
+        char *w = gtk_text_iter_get_text(&s, &e);
+        if (w) {
+            strncpy(gr_ctx_word, w, sizeof(gr_ctx_word) - 1u);
+            gr_ctx_word[sizeof(gr_ctx_word) - 1u] = 0;
+            g_free(w);
+        }
+        misspelled = 1;
+    } else if (iter) {
+        /* Fallback: the adapter tag instance is not always the one applied to
+           the iter (observed with runtime-loaded libspelling). Expand to the
+           GTK word under the pointer and ask the checker directly. */
+        GtkTextIter s = *iter;
+        GtkTextIter e = *iter;
+        if (!gtk_text_iter_starts_word(&s)) gtk_text_iter_backward_word_start(&s);
+        if (!gtk_text_iter_ends_word(&e)) gtk_text_iter_forward_word_end(&e);
+        int so = gtk_text_iter_get_offset(&s);
+        int eo = gtk_text_iter_get_offset(&e);
+        if (eo > so) {
+            char *w = gtk_text_iter_get_text(&s, &e);
+            if (w && w[0]) {
+                strncpy(gr_ctx_word, w, sizeof(gr_ctx_word) - 1u);
+                gr_ctx_word[sizeof(gr_ctx_word) - 1u] = 0;
+                gr_ctx_start = so;
+                gr_ctx_end = eo;
+                if (gr_spell_checker && gr_spell_api.checker_check_word) {
+                    /* word_len -1 means NUL-terminated. */
+                    misspelled = gr_spell_api.checker_check_word(gr_spell_checker, gr_ctx_word, -1L) ? 0 : 1;
+                } else {
+                    misspelled = 1;
+                }
+            }
+            if (w) g_free(w);
+        }
+    }
+    (void)on_tag;
+
+    g_menu_remove_all(gr_ctx_root);
+
+    /* Section 1: spelling suggestions (up to six, like the reference). */
+    GMenu *suggestions = g_menu_new();
+    if (misspelled) {
+        int count = 0;
+        char **corrections = (gr_spell_checker && gr_spell_api.checker_list_corrections)
+            ? gr_spell_api.checker_list_corrections(gr_spell_checker, gr_ctx_word) : NULL;
+        if (corrections) {
+            for (int i = 0; corrections[i] && count < 6; i++) {
+                gr_ctx_add_string_item(suggestions, corrections[i],
+                                       "grctx.suggest", corrections[i]);
+                count++;
+            }
+            g_strfreev(corrections);
+        }
+        if (count == 0) {
+            GMenuItem *none = g_menu_item_new("No Suggestions", NULL);
+            g_menu_item_set_attribute_value(none, "enabled", g_variant_new_boolean(0));
+            g_menu_append_item(suggestions, none);
+            g_object_unref(none);
+        }
+    }
+    g_menu_append_section(gr_ctx_root, NULL, (GMenuModel *)suggestions);
+    g_object_unref(suggestions);
+
+    /* Section 2: dictionary actions, toggle and language submenu. */
+    GMenu *actions = g_menu_new();
+    if (misspelled) {
+        g_menu_append(actions, "Add to Dictionary", "grctx.add");
+        g_menu_append(actions, "Ignore Word", "grctx.ignore");
+    }
+    int enabled = (adapter && gr_spell_api.adapter_get_enabled)
+        ? gr_spell_api.adapter_get_enabled(adapter) : 1;
+    g_menu_append(actions, enabled ? "✓ Check Spelling" : "Check Spelling", "grctx.spell");
+
+    GMenu *languages = g_menu_new();
+    const char *current = (adapter && gr_spell_api.adapter_get_language)
+        ? gr_spell_api.adapter_get_language(adapter) : NULL;
+    if (!current || !current[0]) current = gr_spell_default_lang;
+    /* System Default resets to the auto-selected locale code; the concrete
+       active code gets the check in the list below. */
+    gr_ctx_add_string_item(languages, "System Default", "grctx.language", "");
+    void *provider = gr_spell_api.provider_get_default
+        ? gr_spell_api.provider_get_default() : NULL;
+    void *lang_model = (provider && gr_spell_api.provider_list_languages)
+        ? gr_spell_api.provider_list_languages(provider) : NULL;
+    if (lang_model) {
+        unsigned int n = g_list_model_get_n_items(lang_model);
+        for (unsigned int i = 0; i < n; i++) {
+            void *lang = g_list_model_get_item(lang_model, i);
+            const char *code = (lang && gr_spell_api.language_get_code)
+                ? gr_spell_api.language_get_code(lang) : NULL;
+            if (code && code[0]) {
+                char label[160];
+                snprintf(label, sizeof(label), "%s %s",
+                         strcmp(code, current) == 0 ? "✓" : " ", code);
+                gr_ctx_add_string_item(languages, label, "grctx.language", code);
+            }
+            if (lang) g_object_unref(lang);
+        }
+        g_object_unref(lang_model);
+    }
+    g_menu_append_submenu(actions, "Spelling Language", (GMenuModel *)languages);
+    g_object_unref(languages);
+
+    g_menu_append_section(gr_ctx_root, NULL, (GMenuModel *)actions);
+    g_object_unref(actions);
+}
+
+/* Right-click positions the insert mark at the pointer word (so Add/Ignore
+   and the adapter act on it) and rebuilds the suggestion/language menu. */
+static void gr_spell_right_click_cb(gpointer gesture, int n_press, double x, double y,
+                                    gpointer user_data) {
+    (void)gesture; (void)n_press;
+    GtkWidget *view = (GtkWidget *)user_data;
+    if (!view) return;
+    GtkTextBuffer *b = gtk_text_view_get_buffer((GtkTextView *)view);
+    if (!b) return;
+    GtkTextIter at;
+    int bx = 0, by = 0;
+    gtk_text_view_window_to_buffer_coords((GtkTextView *)view, 1 /* WIDGET */,
+                                          (int)x, (int)y, &bx, &by);
+    if (!gtk_text_view_get_iter_at_location((GtkTextView *)view, &at, bx, by)) {
+        gtk_text_buffer_get_iter_at_mark(b, &at, gtk_text_buffer_get_insert(b));
+    }
+    GtkTextIter ss, ee;
+    gboolean has_sel = gtk_text_buffer_get_selection_bounds(b, &ss, &ee);
+    if (!has_sel) gtk_text_buffer_place_cursor(b, &at);
+    gr_ctx_rebuild(view, &at);
+}
+
+/* Install the grctx action group, the dynamic extra menu and the right-click
+   gesture. GTK supplies the standard Cut/Copy/Paste/Select-All items itself. */
+static void gr_spell_install_view(GtkWidget *view, GtkTextBuffer *buffer) {
+    if (!view || !buffer || !gr_spell_init()) return;
+    void *adapter = g_object_get_data((gpointer)buffer, "gr-spell-adapter");
+    if (!adapter) return;
+
+    gr_ctx_view = view;
+    GSimpleActionGroup *group = g_simple_action_group_new();
+    struct { const char *name; const void *type; GCallback cb; } defs[] = {
+        { "suggest", (const void *)"s", (GCallback)gr_ctx_suggest_cb },
+        { "language", (const void *)"s", (GCallback)gr_ctx_language_cb },
+        { "add", NULL, (GCallback)gr_ctx_add_cb },
+        { "ignore", NULL, (GCallback)gr_ctx_ignore_cb },
+        { "spell", NULL, (GCallback)gr_ctx_spell_cb },
+        { "noop", NULL, (GCallback)gr_ctx_noop_cb },
+    };
+    for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
+        GSimpleAction *act = g_simple_action_new(defs[i].name, defs[i].type);
+        g_signal_connect_data(act, "activate", defs[i].cb, NULL, NULL, 0);
+        g_action_map_add_action(group, act);
+        g_object_unref(act);
+    }
+    gtk_widget_insert_action_group(view, "grctx", (gpointer)group);
+    g_object_unref(group);
+
+    gr_ctx_root = g_menu_new();
+    gtk_text_view_set_extra_menu((GtkTextView *)view, (GMenuModel *)gr_ctx_root);
+    /* Populate an initial menu for the current cursor position. */
+    GtkTextIter cur;
+    gtk_text_buffer_get_iter_at_mark(buffer, &cur, gtk_text_buffer_get_insert(buffer));
+    gr_ctx_rebuild(view, &cur);
+
+    GtkEventController *click = gtk_gesture_click_new();
+    if (click) {
+        gtk_gesture_single_set_button(click, 3 /* GDK_BUTTON_SECONDARY */);
+        gtk_event_controller_set_propagation_phase(click, 1 /* CAPTURE */);
+        g_signal_connect_data(click, "pressed", (GCallback)gr_spell_right_click_cb,
+                              view, NULL, 0);
+        gtk_widget_add_controller(view, click);
+    }
+}
+
 void gr_spellcheck_set_enabled(uint64_t buf, int32_t enabled) {
     if (!buf || !gr_spell_init()) return;
     void *adapter = g_object_get_data((gpointer)(uintptr_t)buf, "gr-spell-adapter");
-    if (adapter) gr_spell_api.adapter_set_enabled(adapter, enabled != 0);
+    if (!adapter) return;
+    gr_spell_guard = 1;
+    gr_spell_api.adapter_set_enabled(adapter, enabled != 0);
+    gr_spell_guard = 0;
+}
+
+void gr_spellcheck_set_language(uint64_t buf, const uint8_t *p, size_t n) {
+    if (!buf || !gr_spell_init()) return;
+    void *adapter = g_object_get_data((gpointer)(uintptr_t)buf, "gr-spell-adapter");
+    if (!adapter || !gr_spell_api.adapter_set_language) return;
+    char *lang = gr_str(p, n);
+    const char *chosen = (lang && lang[0]) ? lang : gr_spell_default_lang;
+    gr_spell_guard = 1;
+    gr_spell_api.adapter_set_language(adapter, chosen);
+    gr_spell_guard = 0;
+    free(lang);
 }
 
 size_t gr_spellcheck_language(uint64_t buf, uint8_t *out, size_t cap) {
     if (out && cap > 0u) out[0] = 0u;
     if (!buf || !gr_spell_init()) return 0u;
     void *adapter = g_object_get_data((gpointer)(uintptr_t)buf, "gr-spell-adapter");
-    if (!adapter) return 0u;
+    if (!adapter || !gr_spell_api.adapter_get_language) return 0u;
     return gr_copy_out(gr_spell_api.adapter_get_language(adapter), out, cap);
+}
+
+/* Per-file spell language (`05-file-formats...md` §4). The reference stores a
+   GVFS `metadata::` attribute; this build also writes a `user.` xattr through
+   GIO's `xattr::` namespace so the choice persists on systems without the
+   gvfs metadata daemon (tmpfs/CI). Reads prefer GVFS metadata, then xattr. */
+size_t gr_file_spell_language(const uint8_t *path, size_t pn, uint8_t *out, size_t cap) {
+    if (out && cap > 0u) out[0] = 0u;
+    if (!path || pn == 0u) return 0u;
+    char *p = gr_str(path, pn);
+    GFile *f = g_file_new_for_path(p);
+    free(p);
+    if (!f) return 0u;
+    GError *err = NULL;
+    GFileInfo *info = g_file_query_info(
+        f, "metadata::griffel-spell-language,xattr::griffel-spell-language",
+        0 /* NONE */, NULL, &err);
+    if (err) g_error_free(err);
+    size_t n = 0u;
+    if (info) {
+        const char *v = g_file_info_get_attribute_string(info, "metadata::griffel-spell-language");
+        if (!v || !v[0]) v = g_file_info_get_attribute_string(info, "xattr::griffel-spell-language");
+        if (v && v[0]) n = gr_copy_out(v, out, cap);
+        g_object_unref(info);
+    }
+    g_object_unref(f);
+    return n;
+}
+
+int32_t gr_file_set_spell_language(const uint8_t *path, size_t pn,
+                                    const uint8_t *lang, size_t ln) {
+    if (!path || pn == 0u) return 0;
+    char *p = gr_str(path, pn);
+    char *v = gr_str(lang, ln);
+    GFile *f = g_file_new_for_path(p);
+    free(p);
+    if (!f) { free(v); return 0; }
+    int32_t any = 0;
+    GError *err = NULL;
+    if (g_file_set_attribute_string(f, "metadata::griffel-spell-language",
+                                    v ? v : "", 0, NULL, &err)) any = 1;
+    if (err) { g_error_free(err); err = NULL; }
+    if (g_file_set_attribute_string(f, "xattr::griffel-spell-language",
+                                    v ? v : "", 0, NULL, &err)) any = 1;
+    if (err) g_error_free(err);
+    g_object_unref(f);
+    free(v);
+    return any;
+}
+
+/* Sortable unique snapshot id: UTC timestamp prefix (oldest-first ordering)
+   plus a short random suffix. */
+size_t gr_snapshot_id(uint8_t *out, size_t cap) {
+    if (out && cap > 0u) out[0] = 0u;
+    GDateTime *now = g_date_time_new_now_utc();
+    char stamp[48];
+    stamp[0] = 0;
+    if (now) {
+        gchar *s = g_date_time_format(now, "snap-%Y%m%d-%H%M%S");
+        if (s) {
+            strncpy(stamp, s, sizeof(stamp) - 1u);
+            stamp[sizeof(stamp) - 1u] = 0;
+            g_free(s);
+        }
+        g_date_time_unref(now);
+    }
+    if (!stamp[0]) strcpy(stamp, "snap");
+    gchar *uuid = g_uuid_string_random();
+    char combined[96];
+    if (uuid && uuid[0]) {
+        /* First 8 hex chars of the uuid are enough to disambiguate same-second crashes. */
+        char shortu[16];
+        size_t ul = strlen(uuid);
+        size_t take = ul < 8u ? ul : 8u;
+        memcpy(shortu, uuid, take);
+        shortu[take] = 0;
+        snprintf(combined, sizeof(combined), "%s-%s", stamp, shortu);
+    } else {
+        snprintf(combined, sizeof(combined), "%s-x", stamp);
+    }
+    if (uuid) g_free(uuid);
+    return gr_copy_out(combined, out, cap);
+}
+
+/* ---------------- File change monitor (external edits) ---------------- */
+
+static GFileMonitor *gr_file_monitor = NULL;
+static unsigned int gr_file_monitor_coalesce = 0u;
+
+static gboolean gr_file_monitor_fire(gpointer data) {
+    (void)data;
+    gr_file_monitor_coalesce = 0u;
+    gr_emit(GR_EV_CLICKED, GR_SLOT_ACTION, 0, 0, "file_changed_external");
+    return 0; /* G_SOURCE_REMOVE */
+}
+
+static void gr_file_monitor_changed(GFileMonitor *mon, GFile *file, GFile *other,
+                                    int event_type, gpointer data) {
+    (void)mon; (void)file; (void)other; (void)data;
+    /* Metadata/xattr writes (including our own language persistence) must not
+       raise the "file changed on disk" banner. */
+    if (event_type == GR_FM_ATTRIBUTE_CHANGED) return;
+    if (event_type != GR_FM_CHANGED && event_type != GR_FM_CHANGES_DONE &&
+        event_type != GR_FM_DELETED && event_type != GR_FM_CREATED &&
+        event_type != GR_FM_MOVED && event_type != GR_FM_RENAMED) return;
+    /* Coalesce a burst of CHANGED signals from one external write. */
+    if (gr_file_monitor_coalesce == 0u) {
+        gr_file_monitor_coalesce = g_timeout_add(250u, gr_file_monitor_fire, NULL);
+    }
+}
+
+void gr_file_unwatch(void);
+
+void gr_file_watch(const uint8_t *path, size_t n) {
+    gr_file_unwatch();
+    if (!path || n == 0u) return;
+    char *p = gr_str(path, n);
+    GFile *f = g_file_new_for_path(p);
+    free(p);
+    if (!f) return;
+    GError *err = NULL;
+    GFileMonitor *m = g_file_monitor_file(f, GR_FILE_MONITOR_WATCH_MOVES, NULL, &err);
+    if (err) g_error_free(err);
+    if (m) {
+        g_signal_connect_data(m, "changed", (GCallback)gr_file_monitor_changed, NULL, NULL, 0);
+        gr_file_monitor = m; /* keep the monitor alive until unwatch */
+    }
+    g_object_unref(f);
+}
+
+void gr_file_unwatch(void) {
+    if (gr_file_monitor_coalesce != 0u) {
+        g_source_remove(gr_file_monitor_coalesce);
+        gr_file_monitor_coalesce = 0u;
+    }
+    if (gr_file_monitor) {
+        g_file_monitor_cancel(gr_file_monitor);
+        g_object_unref(gr_file_monitor);
+        gr_file_monitor = NULL;
+    }
 }
 
 /* ---------------- GSettings, clipboard, file dialogs, open URI ---------------- */
@@ -2288,18 +2889,6 @@ size_t gr_recent_list(uint8_t *out, size_t cap) {
     }
     if (items) g_list_free(items);
     return gr_copy_out(gr_recent_buf, out, cap);
-}
-
-/* ---- Container clear (dynamic list rebuilds) ----------------------------- */
-
-void gr_box_clear(uint64_t box) {
-    if (!box) return;
-    GtkWidget *child = gtk_widget_get_first_child((GtkWidget *)(uintptr_t)box);
-    while (child) {
-        GtkWidget *next = gtk_widget_get_next_sibling(child);
-        gtk_box_remove((GtkWidget *)(uintptr_t)box, child);
-        child = next;
-    }
 }
 
 /* ---- Popover show hook (reuses the slot-click event) --------------------- */
