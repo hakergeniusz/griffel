@@ -1,0 +1,873 @@
+/// In-place Markdown highlighting scanner
+/// (`03-behavior/01-editing.md` §7). Produces char-offset spans; the UI
+/// applies them as GTK text tags without modifying the document text.
+namespace griffel
+
+@derive(Copy, Eq, Show)
+pub enum SpanKind {
+    Bold
+    Italic
+    Strike
+    Code
+    LinkLabel
+    Dim
+    Rule
+    Heading { level: u64 }
+    Quote
+    Fence
+    CodeStr
+    CodeNum
+    CodeComment
+    CodeKeyword
+}
+
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start: u64 = 0u64
+    pub end: u64 = 0u64
+    pub kind: SpanKind = .Bold
+}
+
+const CODE_KEYWORDS: str = "|False|None|True|abstract|and|as|async|await|bool|break|case|catch|char|class|const|continue|def|default|del|do|double|elif|else|end|enum|except|extends|false|final|finally|float|fn|for|from|func|function|if|impl|import|in|include|int|interface|is|lambda|let|long|match|mod|mut|new|nil|not|null|of|or|package|pass|print|priv|private|protected|pub|public|raise|return|self|static|str|struct|super|switch|then|this|throw|throws|trait|true|try|type|typedef|union|unsigned|use|var|void|while|with|yield|"
+
+fn is_space_byte(c: u8) -> bool {
+    c == 32u8 || c == 9u8 || c == 13u8
+}
+
+fn is_ws_byte(c: u8) -> bool {
+    c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 || c == 11u8 || c == 12u8
+}
+
+fn is_alpha_byte(c: u8) -> bool {
+    (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+}
+
+fn is_digit_byte(c: u8) -> bool {
+    c >= 48u8 && c <= 57u8
+}
+
+fn is_word_byte(c: u8) -> bool {
+    is_alpha_byte(c) || is_digit_byte(c) || c == 95u8 || c >= 128u8
+}
+
+fn is_hex_byte(c: u8) -> bool {
+    is_digit_byte(c) || (c >= 65u8 && c <= 70u8) || (c >= 97u8 && c <= 102u8)
+}
+
+fn hl_count_run(s: str, at: u64, c: u8) -> u64 {
+    let b: [u8] = s
+    let k = at
+    while k < b.len && b[k] == c { k += 1u64 }
+    k - at
+}
+
+fn hl_starts_at(s: str, at: u64, needle: str) -> bool {
+    let b: [u8] = s
+    let nb: [u8] = needle
+    if at + nb.len > b.len { return false }
+    let k = 0u64
+    while k < nb.len {
+        if b[at + k] != nb[k] { return false }
+        k += 1u64
+    }
+    true
+}
+
+fn push_byte_span(mut spans: Vec<Span>, line: str, line_start: u64, bs: u64, be: u64, kind: SpanKind) {
+    if be <= bs { return }
+    let cs = std.text.char_count(line[0u64..bs].clone())
+    let ce = std.text.char_count(line[0u64..be].clone())
+    spans.push(Span { start: line_start + cs, end: line_start + ce, kind })
+}
+
+fn find_byte(s: str, from: u64, c: u8) -> Option<u64> {
+    let b: [u8] = s
+    let k = from
+    while k < b.len {
+        if b[k] == c { return .Some(k) }
+        k += 1u64
+    }
+    .None
+}
+
+fn find_pair(s: str, from: u64, c1: u8, c2: u8) -> Option<u64> {
+    let b: [u8] = s
+    let k = from
+    while k + 1u64 < b.len {
+        if b[k] == c1 && b[k + 1u64] == c2 { return .Some(k) }
+        k += 1u64
+    }
+    .None
+}
+
+fn hl_find_close_paren(s: str, from: u64) -> Option<u64> {
+    let b: [u8] = s
+    let depth = 1u64
+    let k = from
+    while k < b.len {
+        if b[k] == 40u8 { depth += 1u64 }
+        else if b[k] == 41u8 {
+            depth -= 1u64
+            if depth == 0u64 { return .Some(k) }
+        }
+        k += 1u64
+    }
+    .None
+}
+
+fn try_emph(line: str, i: u64, c: u8, dlen: u64) -> Option<u64> {
+    let b: [u8] = line
+    let n = b.len
+    let inner_start = i + dlen
+    let k = inner_start
+    while k + dlen <= n {
+        let matched = true
+        let j = 0u64
+        while j < dlen {
+            if b[k + j] != c { matched = false }
+            j += 1u64
+        }
+        if matched && k > inner_start {
+            let first = b[inner_start]
+            let last = b[k - 1u64]
+            if !is_space_byte(first) && !is_space_byte(last) {
+                return .Some(k + dlen)
+            }
+            return .None
+        }
+        k += 1u64
+    }
+    .None
+}
+
+fn scan_inline_line(line: str, line_start: u64, mut spans: Vec<Span>) {
+    let b: [u8] = line
+    let n = b.len
+    let i = 0u64
+    while i < n {
+        let c = b[i]
+        // Code span: `+ ... `+.
+        if c == 96u8 {
+            let run = hl_count_run(line, i, 96u8)
+            let j = i + run
+            let done = false
+            while j < n && !done {
+                if b[j] == 96u8 {
+                    let close_run = hl_count_run(line, j, 96u8)
+                    if j > i + run {
+                        let end = j + close_run
+                        push_byte_span(mut spans, line, line_start, i, end, .Code)
+                        i = end
+                        done = true
+                    } else {
+                        j = n
+                    }
+                } else {
+                    j += 1u64
+                }
+            }
+            if done { continue }
+        }
+        // $$ math $$.
+        if c == 36u8 && i + 1u64 < n && b[i + 1u64] == 36u8 {
+            match find_pair(line, i + 2u64, 36u8, 36u8) {
+                .Some(cp) => {
+                    if cp > i + 2u64 {
+                        let end = cp + 2u64
+                        push_byte_span(mut spans, line, line_start, i, end, .Code)
+                        i = end
+                        continue
+                    }
+                }
+                .None => {}
+            }
+        }
+        // Image ![alt](url).
+        if c == 33u8 && i + 1u64 < n && b[i + 1u64] == 91u8 {
+            match find_byte(line, i + 2u64, 93u8) {
+                .Some(rb) => {
+                    if rb + 1u64 < n && b[rb + 1u64] == 40u8 {
+                        match hl_find_close_paren(line, rb + 2u64) {
+                            .Some(rp) => {
+                                push_byte_span(mut spans, line, line_start, i, rp + 1u64, .Dim)
+                                i = rp + 1u64
+                                continue
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        // Link [label](url).
+        if c == 91u8 && (i == 0u64 || b[i - 1u64] != 33u8) {
+            match find_byte(line, i + 1u64, 93u8) {
+                .Some(rb) => {
+                    if rb + 1u64 < n && b[rb + 1u64] == 40u8 {
+                        match hl_find_close_paren(line, rb + 2u64) {
+                            .Some(rp) => {
+                                push_byte_span(mut spans, line, line_start, i, rp + 1u64, .Dim)
+                                if rb > i + 1u64 {
+                                    push_byte_span(mut spans, line, line_start, i + 1u64, rb, .LinkLabel)
+                                }
+                                i = rp + 1u64
+                                continue
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        // Autolink <https://…>.
+        if c == 60u8 {
+            let is_auto = hl_starts_at(line, i + 1u64, "http://")
+                || hl_starts_at(line, i + 1u64, "https://")
+                || hl_starts_at(line, i + 1u64, "ftp://")
+            if is_auto {
+                match find_byte(line, i + 1u64, 62u8) {
+                    .Some(gt) => {
+                        let end = gt + 1u64
+                        push_byte_span(mut spans, line, line_start, i, end, .Dim)
+                        i = end
+                        continue
+                    }
+                    .None => {}
+                }
+            }
+        }
+        // Emphasis.
+        if c == 42u8 || c == 95u8 || c == 126u8 {
+            let run = hl_count_run(line, i, c)
+            if c == 42u8 && run >= 3u64 {
+                match try_emph(line, i, c, 3u64) {
+                    .Some(end) => {
+                        push_byte_span(mut spans, line, line_start, i, end, .Bold)
+                        push_byte_span(mut spans, line, line_start, i, end, .Italic)
+                        i = end
+                        continue
+                    }
+                    .None => {}
+                }
+            }
+            if (c == 42u8 || c == 95u8) && run >= 2u64 {
+                match try_emph(line, i, c, 2u64) {
+                    .Some(end) => {
+                        push_byte_span(mut spans, line, line_start, i, end, .Bold)
+                        i = end
+                        continue
+                    }
+                    .None => {}
+                }
+            }
+            if c == 126u8 && run >= 2u64 {
+                match try_emph(line, i, c, 2u64) {
+                    .Some(end) => {
+                        push_byte_span(mut spans, line, line_start, i, end, .Strike)
+                        i = end
+                        continue
+                    }
+                    .None => {}
+                }
+            }
+            if c == 42u8 || c == 95u8 {
+                match try_emph(line, i, c, 1u64) {
+                    .Some(end) => {
+                        push_byte_span(mut spans, line, line_start, i, end, .Italic)
+                        i = end
+                        continue
+                    }
+                    .None => {}
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+fn scan_code_line(line: str, line_start: u64, mut spans: Vec<Span>) {
+    let b: [u8] = line
+    let n = b.len
+    let i = 0u64
+    while i < n {
+        let c = b[i]
+        let prev_word = i > 0u64 && is_word_byte(b[i - 1u64])
+        if c == 35u8 && (i + 1u64 >= n || is_ws_byte(b[i + 1u64])) {
+            push_byte_span(mut spans, line, line_start, i, n, .CodeComment)
+            return
+        }
+        if c == 47u8 && i + 1u64 < n && b[i + 1u64] == 47u8 && (i == 0u64 || b[i - 1u64] != 58u8) {
+            push_byte_span(mut spans, line, line_start, i, n, .CodeComment)
+            return
+        }
+        if c == 34u8 || c == 39u8 || c == 96u8 {
+            let start = i
+            i += 1u64
+            let closed = false
+            while i < n && !closed {
+                if b[i] == 92u8 {
+                    i += 2u64
+                    continue
+                }
+                if b[i] == c {
+                    i += 1u64
+                    closed = true
+                } else {
+                    i += 1u64
+                }
+            }
+            if i > n { i = n }
+            push_byte_span(mut spans, line, line_start, start, i, .CodeStr)
+            continue
+        }
+        if is_digit_byte(c) && !prev_word {
+            let start = i
+            if c == 48u8 && i + 1u64 < n && (b[i + 1u64] == 120u8 || b[i + 1u64] == 88u8) {
+                i += 2u64
+                while i < n && is_hex_byte(b[i]) { i += 1u64 }
+            } else {
+                while i < n && is_digit_byte(b[i]) { i += 1u64 }
+                if i + 1u64 < n && b[i] == 46u8 && is_digit_byte(b[i + 1u64]) {
+                    i += 1u64
+                    while i < n && is_digit_byte(b[i]) { i += 1u64 }
+                }
+            }
+            push_byte_span(mut spans, line, line_start, start, i, .CodeNum)
+            continue
+        }
+        if (is_alpha_byte(c) || c == 95u8) && !prev_word {
+            let start = i
+            while i < n && (is_alpha_byte(b[i]) || is_digit_byte(b[i]) || b[i] == 95u8) {
+                i += 1u64
+            }
+            let word = line[start..i].clone()
+            if CODE_KEYWORDS.contains("|${word}|") {
+                push_byte_span(mut spans, line, line_start, start, i, .CodeKeyword)
+            }
+            continue
+        }
+        i += 1u64
+    }
+}
+
+fn heading_level(trimmed: str) -> u64 {
+    let b: [u8] = trimmed
+    let hashes = 0u64
+    while hashes < b.len && b[hashes] == 35u8 { hashes += 1u64 }
+    if hashes >= 1u64 && hashes <= 6u64 {
+        if hashes == b.len || b[hashes] == 32u8 || b[hashes] == 9u8 {
+            return hashes
+        }
+    }
+    0u64
+}
+
+fn fence_info(trimmed: str) -> (u8, u64) {
+    let b: [u8] = trimmed
+    if b.len < 3u64 { return (0u8, 0u64) }
+    let c = b[0u64]
+    if c != 96u8 && c != 126u8 { return (0u8, 0u64) }
+    let run = hl_count_run(trimmed, 0u64, c)
+    if run >= 3u64 { (c, run) } else { (0u8, 0u64) }
+}
+
+fn hl_rule_char(trimmed: str) -> u8 {
+    let b: [u8] = trimmed
+    if b.len == 0u64 { return 0u8 }
+    let c = b[0u64]
+    if c != 45u8 && c != 61u8 && c != 42u8 && c != 95u8 { return 0u8 }
+    let total = 0u64
+    let i = 0u64
+    while i < b.len {
+        let x = b[i]
+        if x == c { total += 1u64 }
+        else if x != 32u8 && x != 9u8 && x != 13u8 { return 0u8 }
+        i += 1u64
+    }
+    if total >= 3u64 { c } else { 0u8 }
+}
+
+/// Scan the document and produce styled ranges in char offsets.
+pub fn scan(text: str, code_mode: bool) -> Vec<Span> {
+    let spans: Vec<Span> = []
+    let lines = text.split("\n")
+    let n = lines.len()
+    // YAML front matter: only when the first line is `---` and a closing
+    // `---`/`...` line exists.
+    let fm_end = 0u64
+    if n > 1u64 && lines[0u64].trim() == "---" {
+        let j = 1u64
+        let found = false
+        while j < n && !found {
+            let t = lines[j].trim()
+            if t == "---" || t == "..." {
+                fm_end = j + 1u64
+                found = true
+            }
+            j += 1u64
+        }
+    }
+    let i = 0u64
+    let line_start = 0u64
+    let in_fence = false
+    let fence_ch = 0u8
+    let fence_run = 0u64
+    let prev_blank = true
+    let prev_start = 0u64
+    let prev_chars = 0u64
+    while i < n {
+        let line = lines[i]
+        let line_chars = std.text.char_count(line)
+        let trimmed = line.trim_start()
+        let trimmed_end = trimmed.trim()
+        let handled = false
+        if i < fm_end {
+            handled = true
+        } else {
+            let (fch, flen) = fence_info(trimmed_end)
+            if !in_fence && fch != 0u8 {
+                in_fence = true
+                fence_ch = fch
+                fence_run = flen
+                spans.push(Span { start: line_start, end: line_start + line_chars, kind: .Fence })
+                handled = true
+            } else if in_fence {
+                spans.push(Span { start: line_start, end: line_start + line_chars, kind: .Fence })
+                if fch == fence_ch && flen >= fence_run {
+                    in_fence = false
+                } else if code_mode {
+                    scan_code_line(line, line_start, mut spans)
+                }
+                handled = true
+            } else {
+                let hlevel = heading_level(trimmed)
+                if hlevel > 0u64 {
+                    spans.push(Span { start: line_start, end: line_start + line_chars, kind: .Heading { level: hlevel } })
+                    handled = true
+                } else if trimmed.starts_with(">") {
+                    spans.push(Span { start: line_start, end: line_start + line_chars, kind: .Quote })
+                    handled = true
+                } else {
+                    let rc = hl_rule_char(trimmed_end)
+                    if rc != 0u8 {
+                        if (rc == 45u8 || rc == 61u8) && !prev_blank {
+                            spans.push(Span { start: prev_start, end: prev_start + prev_chars, kind: .Heading { level: 2u64 } })
+                        } else {
+                            spans.push(Span { start: line_start, end: line_start + line_chars, kind: .Rule })
+                        }
+                        handled = true
+                    }
+                }
+                if !handled {
+                    scan_inline_line(line, line_start, mut spans)
+                }
+            }
+        }
+        let blank = trimmed_end.is_empty()
+        prev_blank = blank
+        prev_start = line_start
+        prev_chars = line_chars
+        line_start += line_chars + 1u64
+        i += 1u64
+    }
+    spans
+}
+
+// ---- Tests ---------------------------------------------------------------
+
+priv fn char_pos(text: str, needle: str) -> u64 {
+    let at = try { text.find(needle)? } catch {
+        std.NotFound { .. } => { return 0u64 }
+    }
+    std.text.char_count(text[0u64..at].clone())
+}
+
+priv fn has_kind(spans: Vec<Span>, text: str, needle: str, kind: SpanKind) -> bool {
+    let p = char_pos(text, needle)
+    let e = p + std.text.char_count(needle)
+    for s in spans {
+        if s.start <= p && s.end >= e && s.kind == kind { return true }
+    }
+    false
+}
+
+test "highlight_bold_italic_strike" {
+    let text = "**bold** _i_ ~~s~~"
+    let spans = scan(text, false)
+    assert has_kind(spans, text, "bold", .Bold)
+    assert has_kind(spans, text, "i", .Italic)
+    assert has_kind(spans, text, "s", .Strike)
+    let bi = "***bi***"
+    let bs = scan(bi, false)
+    assert has_kind(bs, bi, "bi", .Bold)
+    assert has_kind(bs, bi, "bi", .Italic)
+    let spaced = "a * b * c"
+    let ss = scan(spaced, false)
+    for s in ss {
+        assert s.kind != .Italic
+    }
+}
+
+test "highlight_code_wins_and_math" {
+    let text = "`**not bold**`"
+    let spans = scan(text, false)
+    assert has_kind(spans, text, "not bold", .Code)
+    assert !has_kind(spans, text, "not bold", .Bold)
+    let math = r"$$E = mc^2$$"
+    let ms = scan(math, false)
+    assert has_kind(ms, math, "E = mc^2", .Code)
+}
+
+test "highlight_block_constructs" {
+    let text = "# One\n## Two\n### Three\n#nospace"
+    let spans = scan(text, false)
+    assert has_kind(spans, text, "# One", .Heading { level: 1u64 })
+    assert has_kind(spans, text, "## Two", .Heading { level: 2u64 })
+    assert has_kind(spans, text, "### Three", .Heading { level: 3u64 })
+    assert !has_kind(spans, text, "#nospace", .Heading { level: 1u64 })
+    let qr = "> quoted\n\n---\n"
+    let qs = scan(qr, false)
+    assert has_kind(qs, qr, "> quoted", .Quote)
+    assert has_kind(qs, qr, "---", .Rule)
+}
+
+test "highlight_setext_and_front_matter" {
+    let text = "Title\n---\n\nparagraph\n\n---\n"
+    let spans = scan(text, false)
+    assert has_kind(spans, text, "Title", .Heading { level: 2u64 })
+    // The setext underline itself is not centered as a rule; the later
+    // rule after a blank line is.
+    assert !has_kind(spans, text, "---\n\nparagraph", .Rule)
+    let fm = "---\ntitle: x\n---\n\n# Real"
+    let fs = scan(fm, false)
+    assert !has_kind(fs, fm, "---", .Rule)
+    assert has_kind(fs, fm, "# Real", .Heading { level: 1u64 })
+}
+
+test "highlight_fences_suppress_inline" {
+    let text = "```\n**not bold**\n```\n**bold**"
+    let spans = scan(text, false)
+    assert has_kind(spans, text, "**not bold**", .Fence)
+    assert !has_kind(spans, text, "**not bold**", .Bold)
+    assert has_kind(spans, text, "**bold**", .Bold)
+    let tilde = "~~~\nvar x = 1;\n~~~"
+    let ts = scan(tilde, false)
+    assert has_kind(ts, tilde, "var x = 1;", .Fence)
+}
+
+test "highlight_links_images_autolinks" {
+    let text = "see [label](https://x.example) now"
+    let spans = scan(text, false)
+    assert has_kind(spans, text, "[label](https://x.example)", .Dim)
+    assert has_kind(spans, text, "label", .LinkLabel)
+    let img = "![alt](img.png)"
+    let is = scan(img, false)
+    assert has_kind(is, img, "![alt](img.png)", .Dim)
+    assert !has_kind(is, img, "alt", .LinkLabel)
+    let auto = "visit <https://example.com> today"
+    let as = scan(auto, false)
+    assert has_kind(as, auto, "<https://example.com>", .Dim)
+}
+
+test "highlight_code_mode_tokens" {
+    let text = "```\nlet x = 42 # note\ny = \"hi\"\n```\nlet outside = 1"
+    let spans = scan(text, true)
+    assert has_kind(spans, text, "let", .CodeKeyword)
+    assert has_kind(spans, text, "42", .CodeNum)
+    assert has_kind(spans, text, "# note", .CodeComment)
+    assert has_kind(spans, text, "\"hi\"", .CodeStr)
+    assert !has_kind(spans, text, "outside", .CodeKeyword)
+    let plain = scan(text, false)
+    for s in plain {
+        assert s.kind != .CodeStr
+        assert s.kind != .CodeNum
+        assert s.kind != .CodeComment
+        assert s.kind != .CodeKeyword
+    }
+}
+
+test "highlight_code_mode_urls_escapes_and_hex" {
+    let url = "```\nfetch(https://x.example)\n```"
+    let us = scan(url, true)
+    assert !has_kind(us, url, "https://x.example", .CodeComment)
+    assert !has_kind(us, url, "fetch", .CodeKeyword)
+    let esc = "```\ns = \"a\\\"b\" + 0xFF + 3.14\n```"
+    let es = scan(esc, true)
+    assert has_kind(es, esc, "\"a\\\"b\"", .CodeStr)
+    assert has_kind(es, esc, "0xFF", .CodeNum)
+    assert has_kind(es, esc, "3.14", .CodeNum)
+    let hash = "```\n#include <x.h>\n# real comment\n```"
+    let hs = scan(hash, true)
+    assert has_kind(hs, hash, "# real comment", .CodeComment)
+    assert !has_kind(hs, hash, "#include", .CodeComment)
+    assert has_kind(hs, hash, "include", .CodeKeyword)
+}
+
+test "highlight_char_offsets_with_unicode" {
+    let text = "Zażółć **bold**"
+    let spans = scan(text, false)
+    // "Zażółć " is 7 chars, then the bold span covers 8 chars.
+    let found = false
+    for s in spans {
+        if s.kind == .Bold {
+            assert s.start == 7u64
+            assert s.end == 15u64
+            found = true
+        }
+    }
+    assert found
+}
+
+// ---- Incremental per-line cache -----------------------------------------
+// A line's spans depend only on its text and the carried block state below;
+// unchanged lines keep their cached spans and only changed line ranges are
+// re-tagged in the editor buffer.
+
+pub fn line_content_hash(s: str) -> u64 {
+    let h1: u64 = 7u64
+    let h2: u64 = 11u64
+    let b: [u8] = s
+    for x in b {
+        let v = x.to_u64()
+        h1 = (h1 * 131u64 + v + 1u64) % 4294967291u64
+        h2 = (h2 * 257u64 + v + 3u64) % 4294967279u64
+    }
+    (h2 << 32u64) | h1
+}
+
+@derive(Copy, Eq)
+pub struct HlState {
+    pub front_matter: bool = false
+    pub fm_first: bool = false
+    pub in_fence: bool = false
+    pub fence_ch: u8 = 0u8
+    pub fence_run: u64 = 0u64
+    pub prev_blank: bool = true
+    pub at_start: bool = true
+    pub code_mode: bool = false
+}
+
+pub struct HlLine {
+    pub hash: u64 = 0u64
+    pub in_state: HlState = HlState {}
+    pub out_state: HlState = HlState {}
+    pub spans: Vec<Span> = []
+    pub setext_prev: u64 = 0u64
+}
+
+pub struct HighlightCache {
+    pub entries: Vec<HlLine> = []
+    pub code_mode: bool = false
+}
+
+pub fn HighlightCache.new() -> HighlightCache {
+    HighlightCache {}
+}
+
+priv fn hl_process_line(line: str, st: HlState) -> (Vec<Span>, HlState, u64) {
+    let spans: Vec<Span> = []
+    let out = st
+    out.at_start = false
+    let trimmed = line.trim_start()
+    let trimmed_end = trimmed.trim()
+    let blank = trimmed_end.is_empty()
+    let line_chars = std.text.char_count(line)
+    out.prev_blank = blank
+    if st.front_matter {
+        if st.fm_first {
+            out.fm_first = false
+        } else if trimmed_end == "---" || trimmed_end == "..." {
+            out.front_matter = false
+        }
+        return (spans, out, 0u64)
+    }
+    let (fch, flen) = fence_info(trimmed_end)
+    if !st.in_fence && fch != 0u8 {
+        out.in_fence = true
+        out.fence_ch = fch
+        out.fence_run = flen
+        spans.push(Span { start: 0u64, end: line_chars, kind: .Fence })
+        return (spans, out, 0u64)
+    }
+    if st.in_fence {
+        spans.push(Span { start: 0u64, end: line_chars, kind: .Fence })
+        if fch == st.fence_ch && flen >= st.fence_run {
+            out.in_fence = false
+        } else if st.code_mode {
+            scan_code_line(line, 0u64, mut spans)
+        }
+        return (spans, out, 0u64)
+    }
+    let hlevel = heading_level(trimmed)
+    if hlevel > 0u64 {
+        spans.push(Span { start: 0u64, end: line_chars, kind: .Heading { level: hlevel } })
+        return (spans, out, 0u64)
+    }
+    if trimmed.starts_with(">") {
+        spans.push(Span { start: 0u64, end: line_chars, kind: .Quote })
+        return (spans, out, 0u64)
+    }
+    let rc = hl_rule_char(trimmed_end)
+    if rc != 0u8 {
+        if (rc == 45u8 || rc == 61u8) && !st.prev_blank {
+            return (spans, out, 2u64)
+        }
+        spans.push(Span { start: 0u64, end: line_chars, kind: .Rule })
+        return (spans, out, 0u64)
+    }
+    scan_inline_line(line, 0u64, mut spans)
+    (spans, out, 0u64)
+}
+
+/// Sync the per-line cache with `text`; returns inclusive changed line ranges.
+pub fn highlight_cache_update(mut cache: HighlightCache, text: str, code_mode: bool) -> Vec<(u64, u64)> {
+    let lines = text.split("\n")
+    let count = lines.len()
+    let fm_open = false
+    if count > 1u64 && lines[0u64].trim() == "---" {
+        let j = 1u64
+        while j < count {
+            let t = lines[j].trim()
+            if t == "---" || t == "..." { fm_open = true; break }
+            j += 1u64
+        }
+    }
+    let init = HlState {
+        front_matter: fm_open,
+        fm_first: fm_open,
+        prev_blank: true,
+        at_start: true,
+        code_mode: code_mode,
+    }
+    let ranges: Vec<(u64, u64)> = []
+    if cache.entries.len() != count {
+        let fresh: Vec<HlLine> = []
+        let state = init
+        let i = 0u64
+        while i < count {
+            let line = lines[i]
+            let (spans, out, ext) = hl_process_line(line, state)
+            fresh.push(HlLine {
+                hash: line_content_hash(line),
+                in_state: state,
+                out_state: out,
+                spans: spans,
+                setext_prev: ext,
+            })
+            state = out
+            i += 1u64
+        }
+        cache.entries = fresh
+        cache.code_mode = code_mode
+        if count > 0u64 { ranges.push((0u64, count - 1u64)) }
+        return ranges
+    }
+    // Same line count: walk in place so unchanged lines keep their allocs.
+    let changed_flags = Vec.filled<u64>(count, 0u64)
+    let state = init
+    let i = 0u64
+    while i < count {
+        let line = lines[i]
+        let h = line_content_hash(line)
+        let entry = cache.entries[i]
+        if entry.hash == h && entry.in_state == state {
+            state = entry.out_state
+        } else {
+            let old_ext = entry.setext_prev
+            let (spans, out, ext) = hl_process_line(line, state)
+            cache.entries[i] = HlLine {
+                hash: h,
+                in_state: state,
+                out_state: out,
+                spans: spans,
+                setext_prev: ext,
+            }
+            state = out
+            changed_flags[i] = 1u64
+            if old_ext != ext && i > 0u64 {
+                changed_flags[i - 1u64] = 1u64
+            }
+        }
+        i += 1u64
+    }
+    cache.code_mode = code_mode
+    let k = 0u64
+    while k < count {
+        if changed_flags[k] != 0u64 {
+            let first = k
+            let last = k
+            while k + 1u64 < count && changed_flags[k + 1u64] != 0u64 { k += 1u64 }
+            ranges.push((first, k))
+        }
+        k += 1u64
+    }
+    ranges
+}
+
+/// Flattened document spans from the cache (used by parity tests).
+pub fn highlight_cache_spans(cache: HighlightCache, text: str) -> Vec<Span> {
+    let lines = text.split("\n")
+    let line_starts_u64: Vec<u64> = []
+    let pos = 0u64
+    for line in lines {
+        line_starts_u64.push(pos)
+        pos += std.text.char_count(line) + 1u64
+    }
+    let out: Vec<Span> = []
+    let i = 0u64
+    while i < cache.entries.len() {
+        let e = cache.entries[i]
+        let base = if i < line_starts_u64.len() { line_starts_u64[i] } else { 0u64 }
+        for sp in e.spans {
+            out.push(Span { start: base + sp.start, end: base + sp.end, kind: sp.kind })
+        }
+        if e.setext_prev > 0u64 && i > 0u64 {
+            let pbase = line_starts_u64[i - 1u64]
+            let plen = std.text.char_count(lines[i - 1u64])
+            out.push(Span { start: pbase, end: pbase + plen, kind: .Heading { level: e.setext_prev } })
+        }
+        i += 1u64
+    }
+    out
+}
+
+
+test "highlight_cache_matches_scan_and_reuses_lines" {
+    let text = "# Title\n\npara **bold**\n\n```\nlet x = 1\n```\nplain"
+    let cache = HighlightCache.new()
+    let changed = highlight_cache_update(mut cache, text, false)
+    assert changed == [(0u64, 7u64)]
+    let cached = highlight_cache_spans(cache, text)
+    let ref_spans = scan(text, false)
+    assert cached.len() == ref_spans.len()
+    let i = 0u64
+    while i < cached.len() {
+        assert cached[i].kind == ref_spans[i].kind
+        assert cached[i].start == ref_spans[i].start
+        assert cached[i].end == ref_spans[i].end
+        i += 1u64
+    }
+    let edited = "# Title\n\npara **BOLD**\n\n```\nlet x = 1\n```\nplain"
+    let changed2 = highlight_cache_update(mut cache, edited, false)
+    assert changed2 == [(2u64, 2u64)]
+    assert cache.entries[0u64].hash == line_content_hash("# Title")
+}
+
+test "highlight_cache_fence_state_propagates" {
+    let a = "```\n**x**\n```\ntext **b**"
+    let cache = HighlightCache.new()
+    let _ = highlight_cache_update(mut cache, a, false)
+    let b = "```\n**x**\ny\n```\ntext **b**"
+    let changed = highlight_cache_update(mut cache, b, false)
+    assert changed == [(0u64, 4u64)]
+    let cached = highlight_cache_spans(cache, b)
+    let ref_spans = scan(b, false)
+    assert cached.len() == ref_spans.len()
+    let i = 0u64
+    while i < cached.len() {
+        assert cached[i].kind == ref_spans[i].kind
+        i += 1u64
+    }
+}

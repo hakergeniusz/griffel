@@ -1,0 +1,568 @@
+/// Native C23 shim surface: GTK4, libadwaita, GtkSourceView, WebKitGTK,
+/// libspelling, GSettings, clipboard and file dialogs.
+namespace griffel
+
+/// Thread-safe wakeup used by the persistent scan workers.
+pub shareable extern service ScanWake {
+    fn wake() = "gr_scan_wake"
+}
+
+pub extern service Shim {
+    fn app_new(app_id: [u8]) -> u64 = "gr_app_new"
+    fn app_activate(app: u64) = "gr_app_activate"
+    fn app_open(app: u64, paths: [u8]) = "gr_app_open"
+    fn app_is_remote(app: u64) -> i32 = "gr_app_is_remote"
+    fn app_release(app: u64) = "gr_app_release"
+    fn window_new(app: u64) -> u64 = "gr_window_new"
+    fn window_set_ctx(win: u64, ctx: u64) = "gr_window_set_ctx"
+    fn window_set_child(win: u64, child: u64) = "gr_window_set_child"
+    fn window_set_title(win: u64, title: [u8]) = "gr_window_set_title"
+    fn window_set_default_size(win: u64, w: i32, h: i32) = "gr_window_set_default_size"
+    fn window_set_titlebar(win: u64, bar: u64) = "gr_window_set_titlebar"
+    fn window_present(win: u64) = "gr_window_present"
+    fn window_close(win: u64) = "gr_window_close"
+    fn window_get_width(win: u64) -> i32 = "gr_window_get_width"
+    fn window_get_height(win: u64) -> i32 = "gr_window_get_height"
+    fn window_is_maximized(win: u64) -> i32 = "gr_window_is_maximized"
+    fn window_is_fullscreen(win: u64) -> i32 = "gr_window_is_fullscreen"
+    fn window_set_default_widget(win: u64, w: u64) = "gr_window_set_default_widget"
+    fn window_maximize(win: u64) = "gr_window_maximize"
+    fn window_unmaximize(win: u64) = "gr_window_unmaximize"
+    fn window_fullscreen(win: u64) = "gr_window_fullscreen"
+    fn window_unfullscreen(win: u64) = "gr_window_unfullscreen"
+    fn css_load(css: [u8]) = "gr_css_load"
+    fn color_scheme_set(scheme: i32) = "gr_color_scheme_set"
+    fn color_scheme_dark() -> i32 = "gr_color_scheme_dark"
+
+    fn box_new(vertical: i32, spacing: i32) -> u64 = "gr_box_new"
+    fn box_append(b: u64, child: u64) = "gr_box_append"
+    fn box_remove(b: u64, child: u64) = "gr_box_remove"
+    fn box_clear(b: u64) = "gr_box_clear"
+    fn paned_new(vertical: i32) -> u64 = "gr_paned_new"
+    fn paned_set_start_child(p: u64, child: u64) = "gr_paned_set_start_child"
+    fn paned_set_end_child(p: u64, child: u64) = "gr_paned_set_end_child"
+    fn paned_set_position(p: u64, pos: i32) = "gr_paned_set_position"
+    fn paned_get_position(p: u64) -> i32 = "gr_paned_get_position"
+    fn paned_set_resize(p: u64, start: i32, end: i32) = "gr_paned_set_resize"
+    fn header_bar_new() -> u64 = "gr_header_bar_new"
+    fn header_bar_pack_start(bar: u64, child: u64) = "gr_header_bar_pack_start"
+    fn header_bar_pack_end(bar: u64, child: u64) = "gr_header_bar_pack_end"
+    fn header_bar_set_title_widget(bar: u64, child: u64) = "gr_header_bar_set_title_widget"
+    fn label_new(text: [u8]) -> u64 = "gr_label_new"
+    fn label_set_text(lbl: u64, text: [u8]) = "gr_label_set_text"
+    fn label_set_xalign(lbl: u64, align: f32) = "gr_label_set_xalign"
+    fn label_set_ellipsize(lbl: u64, mode: i32) = "gr_label_set_ellipsize"
+    fn label_set_wrap(lbl: u64, wrap: i32) = "gr_label_set_wrap"
+    fn label_set_justify(lbl: u64, justify: i32) = "gr_label_set_justify"
+    fn label_set_width_chars(lbl: u64, chars: i32) = "gr_label_set_width_chars"
+    fn label_set_max_width_chars(lbl: u64, chars: i32) = "gr_label_set_max_width_chars"
+    fn label_set_wrap_mode(lbl: u64, mode: i32) = "gr_label_set_wrap_mode"
+    fn label_set_selectable(lbl: u64, sel: i32) = "gr_label_set_selectable"
+    fn image_new(icon: [u8], pixel_size: i32) -> u64 = "gr_image_new"
+    fn button_new(label: [u8]) -> u64 = "gr_button_new"
+    fn icon_button_new(icon: [u8]) -> u64 = "gr_icon_button_new"
+    fn button_set_label(btn: u64, label: [u8]) = "gr_button_set_label"
+    fn button_set_tooltip(w: u64, text: [u8]) = "gr_button_set_tooltip"
+    fn widget_set_accessible_label(w: u64, text: [u8]) = "gr_widget_set_accessible_label"
+    fn widget_set_accessible_description(w: u64, text: [u8]) = "gr_widget_set_accessible_description"
+    fn action_icon_button_new(icon: [u8], action: [u8]) -> u64 = "gr_action_icon_button_new"
+    fn toggle_icon_action_new(icon: [u8], action: [u8]) -> u64 = "gr_toggle_icon_action_new"
+    fn menu_button_set_icon(mb: u64, icon: [u8]) = "gr_menu_button_set_icon"
+    fn button_set_icon(w: u64, icon: [u8]) = "gr_button_set_icon"
+    fn menu_button_set_always_show_arrow(mb: u64, show: i32) = "gr_menu_button_set_always_show_arrow"
+    fn action_button_new(label: [u8], action: [u8]) -> u64 = "gr_action_button_new"
+    fn toggle_action_new(label: [u8], action: [u8]) -> u64 = "gr_toggle_action_new"
+    fn widget_set_action_active(w: u64, active: i32) = "gr_widget_set_action_active"
+    fn widget_get_action_active(w: u64) -> i32 = "gr_widget_get_action_active"
+    fn popover_new() -> u64 = "gr_popover_new"
+    fn popover_set_child(pop: u64, child: u64) = "gr_popover_set_child"
+    fn popover_set_position(pop: u64, pos: i32) = "gr_popover_set_position"
+    fn popover_set_action_active(pop: u64, action: [u8], active: i32) = "gr_popover_set_action_active"
+    fn popover_set_action_label(pop: u64, action: [u8], label: [u8]) = "gr_popover_set_action_label"
+    fn menu_button_new() -> u64 = "gr_menu_button_new"
+    fn menu_button_set_popover(mb: u64, pop: u64) = "gr_menu_button_set_popover"
+    fn menu_button_set_label(mb: u64, label: [u8]) = "gr_menu_button_set_label"
+    fn popover_popdown(pop: u64) = "gr_popover_popdown"
+    fn menu_button_popup(mb: u64) = "gr_menu_button_popup"
+    fn overlay_new() -> u64 = "gr_overlay_new"
+    fn overlay_set_child(ov: u64, child: u64) = "gr_overlay_set_child"
+    fn overlay_add_overlay(ov: u64, child: u64) = "gr_overlay_add_overlay"
+    fn overlay_set_measure_overlay(ov: u64, child: u64, measure: i32) = "gr_overlay_set_measure_overlay"
+    fn popover_new_anchored(parent: u64, x: i32, y: i32, w: i32, h: i32) -> u64 = "gr_popover_new_anchored"
+    fn popover_popup(pop: u64) = "gr_popover_popup"
+    fn popover_connect_closed(pop: u64, slot: u32) = "gr_popover_connect_closed"
+    fn stack_new() -> u64 = "gr_stack_new"
+    fn stack_add_named(stack: u64, child: u64, name: [u8]) = "gr_stack_add_named"
+    fn stack_set_visible_child_name(stack: u64, name: [u8]) = "gr_stack_set_visible_child_name"
+    fn widget_detach(w: u64) = "gr_widget_detach"
+    fn aux_window_new(parent: u64, title: [u8], w: i32, h: i32, close_slot: u32, modal: i32) -> u64 = "gr_aux_window_new"
+    fn revealer_new() -> u64 = "gr_revealer_new"
+    fn revealer_set_child(r: u64, child: u64) = "gr_revealer_set_child"
+    fn revealer_set_reveal_child(r: u64, reveal: i32) = "gr_revealer_set_reveal_child"
+    fn revealer_get_reveal_child(r: u64) -> i32 = "gr_revealer_get_reveal_child"
+    fn scrolled_window_new() -> u64 = "gr_scrolled_window_new"
+    fn scrolled_window_set_child(sw: u64, child: u64) = "gr_scrolled_window_set_child"
+    fn scrolled_window_set_policy(sw: u64, h: i32, v: i32) = "gr_scrolled_window_set_policy"
+    fn scrolled_set_natural_height(sw: u64, max_height: i32) = "gr_scrolled_set_natural_height"
+    fn scrolled_set_propagate_natural_width(sw: u64, prop: i32) = "gr_scrolled_set_propagate_natural_width"
+    fn scrolled_set_max_content_width(sw: u64, max_width: i32) = "gr_scrolled_set_max_content_width"
+    fn entry_new() -> u64 = "gr_entry_new"
+    fn search_entry_new() -> u64 = "gr_search_entry_new"
+    fn switch_action_new(active: i32, action: [u8]) -> u64 = "gr_switch_action_new"
+    fn switch_set_active(w: u64, active: i32) = "gr_switch_set_active"
+    fn entry_set_text(e: u64, text: [u8]) = "gr_entry_set_text"
+    fn entry_get_text(e: u64, mut out: [u8]) -> u64 = "gr_entry_get_text"
+    fn entry_set_placeholder(e: u64, text: [u8]) = "gr_entry_set_placeholder"
+    fn search_entry_set_placeholder(e: u64, text: [u8]) = "gr_search_entry_set_placeholder"
+    fn entry_connect_changed(e: u64, slot: u32) = "gr_entry_connect_changed"
+    fn entry_connect_activate(e: u64, slot: u32) = "gr_entry_connect_activate"
+    fn widget_connect_click(w: u64, slot: u32) = "gr_widget_connect_click"
+    fn widget_set_visible(w: u64, vis: i32) = "gr_widget_set_visible"
+    fn widget_get_visible(w: u64) -> i32 = "gr_widget_get_visible"
+    fn widget_get_mapped(w: u64) -> i32 = "gr_widget_get_mapped"
+    fn widget_set_sensitive(w: u64, sens: i32) = "gr_widget_set_sensitive"
+    fn widget_grab_focus(w: u64) = "gr_widget_grab_focus"
+    fn widget_add_css_class(w: u64, cls: [u8]) = "gr_widget_add_css_class"
+    fn widget_remove_css_class(w: u64, cls: [u8]) = "gr_widget_remove_css_class"
+    fn widget_set_margins(w: u64, top: i32, bottom: i32, start: i32, end: i32) = "gr_widget_set_margins"
+    fn widget_set_expand(w: u64, h: i32, v: i32) = "gr_widget_set_expand"
+    fn widget_set_align(w: u64, h: i32, v: i32) = "gr_widget_set_align"
+    fn widget_set_size_request(w: u64, width: i32, height: i32) = "gr_widget_set_size_request"
+    fn widget_get_width(w: u64) -> i32 = "gr_widget_get_width"
+    fn widget_get_height(w: u64) -> i32 = "gr_widget_get_height"
+    fn paned_set_orientation(p: u64, vertical: i32) = "gr_paned_set_orientation"
+    fn toast_overlay_new() -> u64 = "gr_toast_overlay_new"
+    fn toast_overlay_set_child(ov: u64, child: u64) = "gr_toast_overlay_set_child"
+    fn toast(ov: u64, text: [u8], timeout_ms: u32) = "gr_toast"
+    fn toast_action(ov: u64, text: [u8], timeout_ms: u32,
+                    label: [u8], action: [u8]) = "gr_toast_action"
+
+    fn source_buffer_new() -> u64 = "gr_source_buffer_new"
+    fn buffer_set_ctx(buf: u64, ctx: u64) = "gr_buffer_set_ctx"
+    fn source_view_new(buf: u64) -> u64 = "gr_source_view_new"
+    fn source_view_set_margins(v: u64, left: i32, right: i32, top: i32, bottom: i32) = "gr_source_view_set_margins"
+    fn source_view_set_options(v: u64, line_numbers: i32, right_margin: i32,
+                               right_margin_pos: i32, tab_width: i32, wrap: i32) = "gr_source_view_set_options"
+    fn buffer_set_text(buf: u64, text: [u8]) = "gr_buffer_set_text"
+    fn buffer_clear_history(buf: u64) = "gr_buffer_clear_history"
+    fn buffer_get_text(buf: u64, mut out: [u8]) -> u64 = "gr_buffer_get_text"
+    fn buffer_get_char_count(buf: u64) -> i32 = "gr_buffer_get_char_count"
+    fn buffer_get_line_count(buf: u64) -> i32 = "gr_buffer_get_line_count"
+    fn buffer_get_cursor(buf: u64) -> i32 = "gr_buffer_get_cursor"
+    fn buffer_get_selection_start(buf: u64) -> i32 = "gr_buffer_get_selection_start"
+    fn buffer_get_selection_end(buf: u64) -> i32 = "gr_buffer_get_selection_end"
+    fn buffer_has_selection(buf: u64) -> i32 = "gr_buffer_has_selection"
+    fn buffer_set_cursor(buf: u64, offset: i32) = "gr_buffer_set_cursor"
+    fn buffer_select_range(buf: u64, start: i32, end: i32) = "gr_buffer_select_range"
+    fn buffer_replace_range(buf: u64, start: i32, end: i32, text: [u8]) -> i32 = "gr_buffer_replace_range"
+    fn buffer_get_line_at_cursor(buf: u64) -> i32 = "gr_buffer_get_line_at_cursor"
+    fn buffer_get_column_at_cursor(buf: u64) -> i32 = "gr_buffer_get_column_at_cursor"
+    fn buffer_get_line_text(buf: u64, line: i32, mut out: [u8]) -> u64 = "gr_buffer_get_line_text"
+    fn buffer_replace_line(buf: u64, line: i32, text: [u8]) = "gr_buffer_replace_line"
+    fn buffer_delete_line(buf: u64, line: i32) = "gr_buffer_delete_line"
+    fn buffer_set_cursor_line_col(buf: u64, line: i32, col: i32) = "gr_buffer_set_cursor_line_col"
+    fn buffer_undo(buf: u64) -> i32 = "gr_buffer_undo"
+    fn buffer_redo(buf: u64) -> i32 = "gr_buffer_redo"
+    fn buffer_dim_range(buf: u64, start: i32, end: i32, dim: i32) = "gr_buffer_dim_range"
+    fn buffer_dim_outside(buf: u64, start: i32, end: i32, active: i32) = "gr_buffer_dim_outside"
+    fn buffer_apply_tag(buf: u64, tag: [u8], start: i32, end: i32) = "gr_buffer_apply_tag_range"
+    fn buffer_clear_markup(buf: u64) = "gr_buffer_clear_markup"
+    fn buffer_clear_markup_line(buf: u64, line: i32) = "gr_buffer_clear_markup_line"
+    fn buffer_apply_tag_line(buf: u64, tag: [u8], line: i32, start_col: i32, end_col: i32) = "gr_buffer_apply_tag_line"
+    fn buffer_apply_tag_whole_line(buf: u64, tag: [u8], line: i32) = "gr_buffer_apply_tag_whole_line"
+    fn buffer_clear_search(buf: u64) = "gr_buffer_clear_search"
+    fn buffer_begin_user_action(buf: u64) = "gr_buffer_begin_user_action"
+    fn buffer_end_user_action(buf: u64) = "gr_buffer_end_user_action"
+    fn source_view_set_hemingway(v: u64, enabled: i32) = "gr_source_view_set_hemingway"
+    fn view_scroll_to_cursor(v: u64, buf: u64) = "gr_view_scroll_to_cursor"
+    fn view_cursor_rect(view: u64, buf: u64, mut x: i32, mut y: i32, mut w: i32, mut h: i32) -> i32 = "gr_view_cursor_rect"
+    fn widget_shake(w: u64) = "gr_widget_shake"
+    fn monotonic_ms() -> u64 = "gr_monotonic_ms"
+    fn wake_after_ms(ms: u32) = "gr_wake_after_ms"
+
+    fn web_view_new() -> u64 = "gr_web_view_new"
+    fn web_view_set_security(v: u64, allow_js: i32, allow_local_files: i32) = "gr_web_view_set_security"
+    fn web_view_load_html(v: u64, html: [u8]) = "gr_web_view_load_html"
+    fn web_view_load_html_base(v: u64, html: [u8], base: [u8]) = "gr_web_view_load_html_base"
+    fn web_view_reload(v: u64) = "gr_web_view_reload"
+    fn web_view_load_uri(v: u64, uri: [u8]) = "gr_web_view_load_uri"
+    fn web_view_set_zoom(v: u64, zoom: f64) = "gr_web_view_set_zoom"
+    fn picture_new_from_file(path: [u8]) -> u64 = "gr_picture_new_from_file"
+
+    fn settings_new(schema: [u8]) -> u64 = "gr_settings_new"
+    fn settings_unref(s: u64) = "gr_settings_unref"
+    fn settings_bool(s: u64, key: [u8]) -> i32 = "gr_settings_bool"
+    fn settings_set_bool(s: u64, key: [u8], value: i32) -> i32 = "gr_settings_set_bool"
+    fn settings_int(s: u64, key: [u8]) -> i32 = "gr_settings_int"
+    fn settings_set_int(s: u64, key: [u8], value: i32) -> i32 = "gr_settings_set_int"
+    fn settings_string(s: u64, key: [u8], mut out: [u8]) -> u64 = "gr_settings_string"
+    fn settings_set_string(s: u64, key: [u8], value: [u8]) -> i32 = "gr_settings_set_string"
+    fn clipboard_set(text: [u8]) -> i32 = "gr_clipboard_set"
+    fn clipboard_request() = "gr_clipboard_request"
+    fn open_uri(uri: [u8]) -> i32 = "gr_open_uri"
+    fn file_dialog(win: u64, mode: i32, title: [u8], initial: [u8], folder: [u8], slot: u32) = "gr_file_dialog"
+    fn spellcheck_available() -> i32 = "gr_spellcheck_available"
+    fn spellcheck_attach(buf: u64, enabled: i32) -> u64 = "gr_spellcheck_attach"
+    fn spellcheck_set_enabled(buf: u64, enabled: i32) = "gr_spellcheck_set_enabled"
+    fn spellcheck_set_language(buf: u64, lang: [u8]) = "gr_spellcheck_set_language"
+    fn spellcheck_language(buf: u64, mut out: [u8]) -> u64 = "gr_spellcheck_language"
+
+    // UI parity additions.
+    fn css_set_app(css: [u8]) = "gr_css_set_app"
+    fn buffer_apply_palette(buf: u64,
+                            code_bg: [u8], code_fg: [u8], accent: [u8], dim: [u8],
+                            code_str: [u8], code_num: [u8], code_kw: [u8],
+                            search_bg: [u8], search_fg: [u8], dim_focus: [u8]) = "gr_buffer_apply_palette"
+    fn view_char_width(view: u64, font_px: i32) -> f64 = "gr_view_char_width"
+    fn view_set_hmargins(view: u64, left: i32, right: i32) = "gr_view_set_hmargins"
+    fn view_set_vmargins(view: u64, top: i32, bottom: i32) = "gr_view_set_vmargins"
+    fn scrolled_get_vfraction(sw: u64) -> f64 = "gr_scrolled_get_vfraction"
+    fn scrolled_set_vfraction(sw: u64, fraction: f64) = "gr_scrolled_set_vfraction"
+    fn preview_scroll_setup(web: u64, slot: u32) = "gr_preview_scroll_setup"
+    fn web_connect_load_finished(web: u64, slot: u32) = "gr_web_connect_load_finished"
+    fn web_bind_freeze(web: u64, pic: u64) = "gr_web_bind_freeze"
+    fn web_scroll_to_fraction(web: u64, fraction: f64) = "gr_web_scroll_to_fraction"
+    fn web_store_scroll_fraction(web: u64, fraction: f64) = "gr_web_store_scroll_fraction"
+    fn web_scroll_to_line(web: u64, line: i32, total: i32) = "gr_web_scroll_to_line"
+    fn web_store_scroll_line(web: u64, line: i32, total: i32) = "gr_web_store_scroll_line"
+    fn view_top_line(view: u64, buf: u64) -> i32 = "gr_view_top_line"
+    fn scroll_to_line(view: u64, buf: u64, line: i32) = "gr_scroll_to_line"
+    fn preview_spinner_new() -> u64 = "gr_preview_spinner_new"
+    fn peek_spinner_new() -> u64 = "gr_peek_spinner_new"
+    fn preview_freeze_new() -> u64 = "gr_preview_freeze_new"
+    fn web_install_context_menu_filter(web: u64) = "gr_web_install_context_menu_filter"
+    fn stack_set_transition(stack: u64, transition: i32, duration_ms: u32) = "gr_stack_set_transition"
+    fn revealer_set_transition(rev: u64, transition: i32, duration_ms: u32) = "gr_revealer_set_transition"
+    fn view_install_dnd(view: u64, slot: u32) = "gr_view_install_dnd"
+    fn file_is_image(path: [u8]) -> i32 = "gr_file_is_image"
+    fn recent_add(path: [u8]) = "gr_recent_add"
+    fn recent_remove(path: [u8]) = "gr_recent_remove"
+    fn recent_list(mut out: [u8]) -> u64 = "gr_recent_list"
+    fn popover_connect_show(pop: u64, slot: u32) = "gr_popover_connect_show"
+    fn about_show(parent: u64, name: [u8], version: [u8], comments: [u8], website: [u8],
+                  issue: [u8], developer: [u8], copyright: [u8], debug_info: [u8]) = "gr_about_show"
+    fn shortcuts_show(parent: u64) = "gr_shortcuts_show"
+    fn file_spell_language(path: [u8], mut out: [u8]) -> u64 = "gr_file_spell_language"
+    fn file_set_spell_language(path: [u8], lang: [u8]) -> i32 = "gr_file_set_spell_language"
+    fn snapshot_id(mut out: [u8]) -> u64 = "gr_snapshot_id"
+    fn file_watch(ctx: u64, path: [u8]) = "gr_file_watch"
+    fn file_unwatch(ctx: u64) = "gr_file_unwatch"
+    fn dict_lookup_async(slot: u32, word: [u8]) = "gr_dict_lookup_async"
+    fn peek_math_picture(formula: [u8], display: i32, mut out: u64) -> i32 = "gr_peek_math_picture"
+}
+
+pub fn wake_after_ms_s(ms: u64) needs { Shim } {
+    if ms == 0u64 { Shim.wake_after_ms(0u32) } else { Shim.wake_after_ms(ms.to_u32()) }
+}
+
+pub fn app_new_s(id: str) -> u64 needs { Shim } {
+    let b = std.bytes.of_str(id)
+    Shim.app_new(b.view_of())
+}
+pub fn app_open_s(app: u64, paths: str) needs { Shim } {
+    let b = std.bytes.of_str(paths)
+    Shim.app_open(app, b.view_of())
+}
+pub fn window_set_title_s(win: u64, title: str) needs { Shim } {
+    let b = std.bytes.of_str(title)
+    Shim.window_set_title(win, b.view_of())
+}
+pub fn label_new_s(text: str) -> u64 needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.label_new(b.view_of())
+}
+pub fn action_button_new_s(label: str, action: str) -> u64 needs { Shim } {
+    let l = std.bytes.of_str(label)
+    let a = std.bytes.of_str(action)
+    Shim.action_button_new(l.view_of(), a.view_of())
+}
+pub fn toggle_action_new_s(label: str, action: str) -> u64 needs { Shim } {
+    let l = std.bytes.of_str(label)
+    let a = std.bytes.of_str(action)
+    Shim.toggle_action_new(l.view_of(), a.view_of())
+}
+pub fn action_icon_button_new_s(icon: str, action: str) -> u64 needs { Shim } {
+    let i = std.bytes.of_str(icon)
+    let a = std.bytes.of_str(action)
+    Shim.action_icon_button_new(i.view_of(), a.view_of())
+}
+pub fn toggle_icon_action_new_s(icon: str, action: str) -> u64 needs { Shim } {
+    let i = std.bytes.of_str(icon)
+    let a = std.bytes.of_str(action)
+    Shim.toggle_icon_action_new(i.view_of(), a.view_of())
+}
+pub fn button_set_icon_s(w: u64, icon: str) needs { Shim } {
+    let i = std.bytes.of_str(icon)
+    Shim.button_set_icon(w, i.view_of())
+}
+pub fn menu_button_set_icon_s(mb: u64, icon: str) needs { Shim } {
+    let i = std.bytes.of_str(icon)
+    Shim.menu_button_set_icon(mb, i.view_of())
+}
+pub fn file_is_image_s(path: str) -> bool needs { Shim } {
+    let p = std.bytes.of_str(path)
+    Shim.file_is_image(p.view_of()) != 0i32
+}
+pub fn menu_button_set_always_show_arrow_s(mb: u64, show: bool) needs { Shim } {
+    Shim.menu_button_set_always_show_arrow(mb, if show { 1i32 } else { 0i32 })
+}
+pub fn accessible_label_s(w: u64, text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.widget_set_accessible_label(w, b.view_of())
+}
+pub fn accessible_description_s(w: u64, text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.widget_set_accessible_description(w, b.view_of())
+}
+pub fn search_entry_new_s() -> u64 needs { Shim } {
+    Shim.search_entry_new()
+}
+pub fn search_entry_set_placeholder_s(e: u64, text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.search_entry_set_placeholder(e, b.view_of())
+}
+pub fn switch_action_new_s(active: bool, action: str) -> u64 needs { Shim } {
+    let a = std.bytes.of_str(action)
+    Shim.switch_action_new(if active { 1i32 } else { 0i32 }, a.view_of())
+}
+pub fn switch_set_active_s(w: u64, active: bool) needs { Shim } {
+    Shim.switch_set_active(w, if active { 1i32 } else { 0i32 })
+}
+pub fn window_set_default_widget_s(win: u64, w: u64) needs { Shim } {
+    Shim.window_set_default_widget(win, w)
+}
+pub fn file_dialog_s(win: u64, mode: i32, title: str, initial: str, slot: u32) needs { Shim } {
+    file_dialog_at_s(win, mode, title, initial, "", slot)
+}
+pub fn file_dialog_at_s(win: u64, mode: i32, title: str, initial: str, folder: str, slot: u32) needs { Shim } {
+    let t = std.bytes.of_str(title)
+    let i = std.bytes.of_str(initial)
+    let f = std.bytes.of_str(folder)
+    Shim.file_dialog(win, mode, t.view_of(), i.view_of(), f.view_of(), slot)
+}
+pub fn toast_s(ov: u64, text: str, timeout_ms: u32) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.toast(ov, b.view_of(), timeout_ms)
+}
+pub fn toast_action_s(ov: u64, text: str, timeout_ms: u32, label: str, action: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    let l = std.bytes.of_str(label)
+    let a = std.bytes.of_str(action)
+    Shim.toast_action(ov, b.view_of(), timeout_ms, l.view_of(), a.view_of())
+}
+pub fn buffer_set_text_s(buf: u64, text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.buffer_set_text(buf, b.view_of())
+}
+pub fn web_view_load_html_s(web: u64, html: str) needs { Shim } {
+    let b = std.bytes.of_str(html)
+    Shim.web_view_load_html(web, b.view_of())
+}
+pub fn web_view_load_html_base_s(web: u64, html: str, base: str) needs { Shim } {
+    let b = std.bytes.of_str(html)
+    let u = std.bytes.of_str(base)
+    Shim.web_view_load_html_base(web, b.view_of(), u.view_of())
+}
+
+pub fn label_set_text_s(lbl: u64, text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.label_set_text(lbl, b.view_of())
+}
+
+pub fn buffer_replace_range_s(buf: u64, start: i32, end: i32, text: str) -> i32 needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.buffer_replace_range(buf, start, end, b.view_of())
+}
+
+pub fn buffer_apply_tag_s(buf: u64, tag: str, start: i32, end: i32) needs { Shim } {
+    let b = std.bytes.of_str(tag)
+    Shim.buffer_apply_tag(buf, b.view_of(), start, end)
+}
+pub fn buffer_clear_markup_s(buf: u64) needs { Shim } {
+    Shim.buffer_clear_markup(buf)
+}
+pub fn buffer_clear_search_s(buf: u64) needs { Shim } {
+    Shim.buffer_clear_search(buf)
+}
+pub fn buffer_dim_outside_s(buf: u64, start: i32, end: i32, active: i32) needs { Shim } {
+    Shim.buffer_dim_outside(buf, start, end, active)
+}
+pub fn entry_set_text_s(e: u64, text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.entry_set_text(e, b.view_of())
+}
+
+pub fn image_new_s(icon: str, pixel_size: i32) -> u64 needs { Shim } {
+    let b = std.bytes.of_str(icon)
+    Shim.image_new(b.view_of(), pixel_size)
+}
+
+pub fn stack_add_named_s(stack: u64, child: u64, name: str) needs { Shim } {
+    let b = std.bytes.of_str(name)
+    Shim.stack_add_named(stack, child, b.view_of())
+}
+
+pub fn stack_set_visible_child_name_s(stack: u64, name: str) needs { Shim } {
+    let b = std.bytes.of_str(name)
+    Shim.stack_set_visible_child_name(stack, b.view_of())
+}
+
+pub fn button_set_label_s(btn: u64, label: str) needs { Shim } {
+    let b = std.bytes.of_str(label)
+    Shim.button_set_label(btn, b.view_of())
+}
+
+pub fn menu_button_set_label_s(mb: u64, label: str) needs { Shim } {
+    let b = std.bytes.of_str(label)
+    Shim.menu_button_set_label(mb, b.view_of())
+}
+
+pub fn aux_window_new_s(parent: u64, title: str, w: i32, h: i32, close_slot: u32, modal: i32) -> u64 needs { Shim } {
+    let b = std.bytes.of_str(title)
+    Shim.aux_window_new(parent, b.view_of(), w, h, close_slot, modal)
+}
+
+pub fn buffer_replace_line_s(buf: u64, line: i32, text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.buffer_replace_line(buf, line, b.view_of())
+}
+
+pub fn clipboard_set_s(text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    let _ = Shim.clipboard_set(b.view_of())
+}
+
+pub fn button_set_tooltip_s(w: u64, text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.button_set_tooltip(w, b.view_of())
+}
+
+pub fn widget_add_css_class_s(w: u64, cls: str) needs { Shim } {
+    let b = std.bytes.of_str(cls)
+    Shim.widget_add_css_class(w, b.view_of())
+}
+
+pub fn widget_remove_css_class_s(w: u64, cls: str) needs { Shim } {
+    let b = std.bytes.of_str(cls)
+    Shim.widget_remove_css_class(w, b.view_of())
+}
+
+pub fn css_set_app_s(css: str) needs { Shim } {
+    let b = std.bytes.of_str(css)
+    Shim.css_set_app(b.view_of())
+}
+
+pub fn recent_add_s(path: str) needs { Shim } {
+    let b = std.bytes.of_str(path)
+    Shim.recent_add(b.view_of())
+}
+
+pub fn recent_remove_s(path: str) needs { Shim } {
+    let b = std.bytes.of_str(path)
+    Shim.recent_remove(b.view_of())
+}
+
+pub fn about_show_s(parent: u64, name: str, version: str, comments: str,
+                    website: str, issue: str, developer: str, copyright: str,
+                    debug_info: str) needs { Shim } {
+    let n = std.bytes.of_str(name)
+    let v = std.bytes.of_str(version)
+    let c = std.bytes.of_str(comments)
+    let w = std.bytes.of_str(website)
+    let i = std.bytes.of_str(issue)
+    let d = std.bytes.of_str(developer)
+    let cr = std.bytes.of_str(copyright)
+    let dbg = std.bytes.of_str(debug_info)
+    Shim.about_show(parent, n.view_of(), v.view_of(), c.view_of(), w.view_of(),
+                    i.view_of(), d.view_of(), cr.view_of(), dbg.view_of())
+}
+
+/// Read the platform recent list as newline-separated paths.
+pub fn recent_list_s() -> str needs { Shim } {
+    let out = Vec.filled<u8>(200000u64, 0u8)
+    let n = Shim.recent_list(mut out)
+    let len = if n > out.len() { out.len() } else { n }
+    std.text.from_utf8_slice(out[0u64..len]) ?? ""
+}
+pub fn spellcheck_set_language_s(buf: u64, lang: str) needs { Shim } {
+    let b = std.bytes.of_str(lang)
+    Shim.spellcheck_set_language(buf, b.view_of())
+}
+
+/// Read the per-file spell language (GVFS metadata or `user.` xattr); "" when unset.
+pub fn file_spell_language_s(path: str) -> str needs { Shim } {
+    if path.is_empty() { return "" }
+    let p = std.bytes.of_str(path)
+    let out = Vec.filled<u8>(128u64, 0u8)
+    let n = Shim.file_spell_language(p.view_of(), mut out)
+    let len = if n > out.len() { out.len() } else { n }
+    std.text.from_utf8_slice(out[0u64..len]) ?? ""
+}
+
+pub fn file_set_spell_language_s(path: str, lang: str) needs { Shim } {
+    if path.is_empty() { return }
+    let p = std.bytes.of_str(path)
+    let l = std.bytes.of_str(lang)
+    let _ = Shim.file_set_spell_language(p.view_of(), l.view_of())
+}
+
+/// Sortable unique snapshot id (`snap-YYYYMMDD-HHMMSS-xxxxxxxx`).
+pub fn snapshot_id_s() -> str needs { Shim } {
+    let out = Vec.filled<u8>(96u64, 0u8)
+    let n = Shim.snapshot_id(mut out)
+    let len = if n > out.len() { out.len() } else { n }
+    std.text.from_utf8_slice(out[0u64..len]) ?? "snap"
+}
+
+pub fn file_watch_s(ctx: u64, path: str) needs { Shim } {
+    if path.is_empty() { return }
+    let p = std.bytes.of_str(path)
+    Shim.file_watch(ctx, p.view_of())
+}
+
+pub fn file_unwatch_s(ctx: u64) needs { Shim } {
+    Shim.file_unwatch(ctx)
+}
+
+pub fn web_view_load_uri_s(web: u64, uri: str) needs { Shim } {
+    let b = std.bytes.of_str(uri)
+    Shim.web_view_load_uri(web, b.view_of())
+}
+
+pub fn picture_new_from_file_s(path: str) -> u64 needs { Shim } {
+    let b = std.bytes.of_str(path)
+    Shim.picture_new_from_file(b.view_of())
+}
+
+pub fn popover_new_anchored_s(parent: u64, x: i32, y: i32, w: i32, h: i32) -> u64 needs { Shim } {
+    Shim.popover_new_anchored(parent, x, y, w, h)
+}
+
+pub fn label_set_text_wrapping(lbl: u64, text: str) needs { Shim } {
+    label_set_text_s(lbl, text)
+    Shim.label_set_wrap(lbl, 1i32)
+    Shim.label_set_wrap_mode(lbl, 2i32)
+    Shim.label_set_selectable(lbl, 1i32)
+}
+
+pub fn dict_lookup_async_s(slot: u32, word: str) needs { Shim } {
+    let b = std.bytes.of_str(word)
+    Shim.dict_lookup_async(slot, b.view_of())
+}
+
+pub fn peek_math_picture_s(formula: str, display: bool) -> (i32, u64) needs { Shim } {
+    let b = std.bytes.of_str(formula)
+    let w = 0u64
+    let rc = Shim.peek_math_picture(b.view_of(), if display { 1i32 } else { 0i32 }, mut w)
+    (rc, w)
+}
+
+pub fn buffer_apply_tag_line_s(buf: u64, tag: str, line: i32, start_col: i32, end_col: i32) needs { Shim } {
+    let b = std.bytes.of_str(tag)
+    Shim.buffer_apply_tag_line(buf, b.view_of(), line, start_col, end_col)
+}
+
+pub fn buffer_apply_tag_whole_line_s(buf: u64, tag: str, line: i32) needs { Shim } {
+    let b = std.bytes.of_str(tag)
+    Shim.buffer_apply_tag_whole_line(buf, b.view_of(), line)
+}

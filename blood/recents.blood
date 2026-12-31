@@ -1,0 +1,159 @@
+ /// Recently-used documents (`docs/02-ui-layout.md` §8,
+ /// `docs/05-file-formats-and-persistence.md` §3).
+///
+/// The platform recently-used store (GtkRecentManager) is enumerated in the
+/// C shim; this module owns the pure filtering, de-duplication and search
+/// rules so they can be unit tested without a display.
+namespace griffel
+
+@derive(Eq, Show)
+pub struct RecentEntry {
+    pub path: str = ""
+    pub name: str = ""
+    pub folder: str = ""
+}
+
+/// Whether a path names a Markdown document. The reference accepts the
+/// `text/markdown` / `text/x-markdown` MIME types or a `.md` suffix; the
+/// Blood build only has the path, so it accepts the common Markdown suffixes.
+pub fn is_markdown_path(path: str) -> bool {
+    let lower = std.text.ascii_lower_str(path)
+    lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mkd")
+}
+
+/// Display name for a path (its file name), falling back to the path itself.
+pub fn recent_display_name(path: str) -> str {
+    let n = leaf(path)
+    if n.is_empty() { path.clone() } else { n }
+}
+
+/// Parent folder shown as the row subtitle (empty for bare names).
+pub fn recent_folder(path: str) -> str {
+    doc_folder(path)
+}
+
+/// Build an entry from an absolute path.
+pub fn recent_entry(path: str) -> RecentEntry {
+    RecentEntry { path: path.clone(), name: recent_display_name(path), folder: recent_folder(path) }
+}
+
+/// De-duplicate paths preserving first (most-recent) occurrence order.
+pub fn dedupe_paths(paths: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in paths {
+        let seen = false
+        for q in out {
+            if q == p { seen = true }
+        }
+        if !seen && !p.is_empty() { out.push(p.clone()) }
+    }
+    out
+}
+
+/// Keep Markdown entries, de-duplicated, capped at `limit`, most-recent
+/// first (the platform store already returns MRU order).
+pub fn normalize_recents(paths: Vec<str>, limit: u64) -> Vec<RecentEntry> {
+    let md: Vec<str> = []
+    for p in paths {
+        if is_markdown_path(p) { md.push(p.clone()) }
+    }
+    let unique = dedupe_paths(md)
+    let out: Vec<RecentEntry> = []
+    for p in unique {
+        if out.len() >= limit { break }
+        out.push(recent_entry(p.clone()))
+    }
+    out
+}
+
+/// Case-insensitive substring filter over the display name. An empty query
+/// keeps every entry.
+pub fn filter_recents(entries: Vec<RecentEntry>, query: str) -> Vec<RecentEntry> {
+    let q = std.text.ascii_lower_str(query.trim())
+    if q.is_empty() {
+        let all: Vec<RecentEntry> = []
+        for e in entries {
+            all.push(RecentEntry { path: e.path.clone(), name: e.name.clone(), folder: e.folder.clone() })
+        }
+        return all
+    }
+    let out: Vec<RecentEntry> = []
+    for e in entries {
+        let name = std.text.ascii_lower_str(e.name.clone())
+        if name.contains(q) {
+            out.push(RecentEntry { path: e.path.clone(), name: e.name.clone(), folder: e.folder.clone() })
+        }
+    }
+    out
+}
+
+/// Encode a list of paths as newline-separated text for the C shim boundary.
+pub fn encode_paths(paths: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for p in paths {
+        if !first { out.push("\n") }
+        out.push(p)
+        first = false
+    }
+    out
+}
+
+/// Parse the C shim's newline-separated path list.
+pub fn decode_paths(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let p = line.trim()
+        if !p.is_empty() { out.push(p.clone()) }
+    }
+    out
+}
+
+// ---- Tests ----------------------------------------------------------------
+
+test "recents_markdown_detection" {
+    assert is_markdown_path("/home/u/notes/todo.md")
+    assert is_markdown_path("NOTES.MD")
+    assert is_markdown_path("doc.markdown")
+    assert is_markdown_path("a/b/c.mkd")
+    assert !is_markdown_path("/home/u/notes.txt")
+    assert !is_markdown_path("/home/u/notes.md.bak")
+    assert !is_markdown_path("noext")
+}
+
+test "recents_dedupe_and_normalize" {
+    let raw: Vec<str> = [
+        "/a/first.md", "/a/second.md", "/a/first.md", "/a/readme.txt",
+        "/a/third.markdown", "", "/a/fourth.md",
+    ]
+    let entries = normalize_recents(raw, 10u64)
+    assert entries.len() == 4u64
+    assert entries[0u64].name == "first.md"
+    assert entries[0u64].folder == "/a"
+    assert entries[2u64].name == "third.markdown"
+    // Cap applies after de-dup.
+    let cap_raw: Vec<str> = ["/a/1.md", "/a/2.md", "/a/3.md"]
+    let capped = normalize_recents(cap_raw, 2u64)
+    assert capped.len() == 2u64
+}
+
+test "recents_filter_case_insensitive" {
+    let raw: Vec<str> = ["/x/Shopping List.md", "/x/todo.md", "/x/shop.md"]
+    let entries = normalize_recents(raw, 20u64)
+    let found = filter_recents(entries, "SHOP")
+    assert found.len() == 2u64
+    let none = filter_recents(entries, "zzz")
+    assert none.len() == 0u64
+    let all = filter_recents(entries, "")
+    assert all.len() == 3u64
+}
+
+test "recents_path_codec" {
+    let paths: Vec<str> = ["/a/one.md", "/b/two.md"]
+    let encoded = encode_paths(paths)
+    assert encoded == "/a/one.md\n/b/two.md"
+    let decoded = decode_paths(encoded)
+    assert decoded.len() == 2u64
+    assert decoded[1u64] == "/b/two.md"
+    assert decode_paths("\n\n/a/x.md\n").len() == 1u64
+}

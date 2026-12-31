@@ -1,0 +1,719 @@
+/// Document statistics with Markdown markup stripped
+/// (`03-behavior/05-statistics.md`).
+namespace griffel
+
+@derive(Eq, Show)
+pub enum Statistic {
+    Characters
+    Words
+    Tokens
+    Sentences
+    Paragraphs
+    ReadTime
+}
+
+@derive(Eq, Show)
+pub struct Stats {
+    pub characters: u64 = 0u64
+    pub words: u64 = 0u64
+    pub tokens: u64 = 0u64
+    pub sentences: u64 = 0u64
+    pub paragraphs: u64 = 0u64
+}
+
+pub fn Statistic.parse_name(s: str) -> Option<Statistic> {
+    match s {
+        "characters" => .Some(.Characters),
+        "words" => .Some(.Words),
+        "tokens" => .Some(.Tokens),
+        "sentences" => .Some(.Sentences),
+        "paragraphs" => .Some(.Paragraphs),
+        "read_time" => .Some(.ReadTime),
+        _ => .None,
+    }
+}
+
+pub fn Statistic.name(s: Statistic) -> str {
+    match s {
+        .Characters => "characters",
+        .Words => "words",
+        .Tokens => "tokens",
+        .Sentences => "sentences",
+        .Paragraphs => "paragraphs",
+        .ReadTime => "read_time",
+    }
+}
+
+pub fn Statistic.display_name(s: Statistic) -> str {
+    match s {
+        .Characters => "Characters",
+        .Words => "Words",
+        .Tokens => "Tokens",
+        .Sentences => "Sentences",
+        .Paragraphs => "Paragraphs",
+        .ReadTime => "Read Time",
+    }
+}
+
+pub fn Statistic.value(s: Statistic, st: Stats) -> str needs { std.sys.Env } {
+    match s {
+        .Characters => group_thousands(st.characters),
+        .Words => group_thousands(st.words),
+        .Tokens => group_thousands(st.tokens),
+        .Sentences => group_thousands(st.sentences),
+        .Paragraphs => group_thousands(st.paragraphs),
+        .ReadTime => read_time(st.words),
+    }
+}
+
+pub fn Statistic.label(s: Statistic, st: Stats) -> str needs { std.sys.Env } {
+    "${Statistic.value(s, st)} ${Statistic.display_name(s)}"
+}
+
+/// Display label for the bottom-bar statistics button: the chosen default
+/// statistic, or "X of Y <Name>" while a selection is active.
+pub fn stat_label_for(id: str, total: Stats, selected: Option<Stats>) -> str needs { std.sys.Env } {
+    let st = match Statistic.parse_name(id) {
+        .Some(v) => v,
+        .None => Statistic.Words,
+    }
+    match selected {
+        .Some(sel) => "${Statistic.value(st, sel)} of ${Statistic.value(st, total)} ${Statistic.display_name(st)}",
+        .None => Statistic.label(st, total),
+    }
+}
+
+/// Short suffix for the narrow-layout abbreviated statistics button
+/// (`03-behavior/05-statistics.md` §3).
+pub fn Statistic.short_name(s: Statistic) -> str {
+    match s {
+        .Characters => "ch"
+        .Words => "w"
+        .Tokens => "tok"
+        .Sentences => "sent"
+        .Paragraphs => "par"
+        .ReadTime => ""
+    }
+}
+
+/// Abbreviated label used when the bottom bar is too narrow for the full
+/// toolbar plus stats button (same popover menu).
+pub fn stat_compact_label_for(id: str, total: Stats, selected: Option<Stats>) -> str needs { std.sys.Env } {
+    let st = match Statistic.parse_name(id) {
+        .Some(v) => v,
+        .None => Statistic.Words,
+    }
+    let unit = Statistic.short_name(st)
+    let suffix = if unit.is_empty() { "" } else { " ${unit}" }
+    match selected {
+        .Some(sel) => "${Statistic.value(st, sel)}/${Statistic.value(st, total)}${suffix}",
+        .None => "${Statistic.value(st, total)}${suffix}",
+    }
+}
+
+/// Label chooser for the current bottom-bar density.
+pub fn stat_label_for_density(id: str, total: Stats, selected: Option<Stats>, compact: bool) -> str needs { std.sys.Env } {
+    if compact { stat_compact_label_for(id, total, selected) }
+    else { stat_label_for(id, total, selected) }
+}
+
+test "stats_compact_labels" {
+    provide { std.sys.Host } {
+        let st = Stats { characters: 1200u64, words: 250u64, tokens: 300u64, sentences: 12u64, paragraphs: 3u64 }
+        assert Statistic.short_name(.Words) == "w"
+        assert stat_compact_label_for("words", st, .None) == "250 w"
+        assert stat_compact_label_for("characters", st, .None) == "1,200 ch" || stat_compact_label_for("characters", st, .None).ends_with("200 ch")
+        assert stat_compact_label_for("read_time", st, .None) == "0:01:15"
+        let sel = Stats { characters: 0u64, words: 50u64, tokens: 0u64, sentences: 0u64, paragraphs: 0u64 }
+        assert stat_compact_label_for("words", st, .Some(sel)) == "50/250 w"
+        assert stat_label_for_density("words", st, .None, false) == "250 Words"
+        assert stat_label_for_density("words", st, .None, true) == "250 w"
+    }
+}
+
+pub fn read_time(words: u64) -> str {
+    let secs = words * 60u64 / 200u64
+    let h = secs / 3600u64
+    let m = (secs % 3600u64) / 60u64
+    let sec = secs % 60u64
+    let mm = if m < 10u64 { "0${m}" } else { "${m}" }
+    let ss = if sec < 10u64 { "0${sec}" } else { "${sec}" }
+    "${h}:${mm}:${ss}"
+}
+
+fn before_of(s: str, sep: str) -> str {
+    let p = try { s.split_once(sep)? } catch { std.NotFound { .. } => { return s.clone() } }
+    p.before
+}
+
+fn separator_for_locale(name: str) -> str {
+    let locale = before_of(name, ".")
+    let locale = before_of(locale, "@")
+    if locale.is_empty() || locale == "C" || locale == "POSIX" { return "" }
+    let lang = before_of(locale, "_")
+    match lang {
+        "fr" | "pl" | "ru" | "uk" | "sv" | "nb" | "nn" | "hu" | "cs" => "\u{202F}",
+        "de" | "es" | "it" | "pt" | "nl" | "da" | "tr" | "el" | "ro" | "id" => ".",
+        _ => ",",
+    }
+}
+
+pub fn group_thousands(n: u64) -> str needs { std.sys.Env } {
+    group_with_sep(n, separator_for_locale(locale_name()))
+}
+
+pub fn group_with_sep(n: u64, sep: str) -> str {
+    let digits = "${n}"
+    if sep.is_empty() || digits.len() <= 3u64 { return digits }
+    let out = ""
+    let i: u64 = 0u64
+    while i < digits.len() {
+        if i > 0u64 && (digits.len() - i) % 3u64 == 0u64 { out.push(sep) }
+        out.push(digits[i..i + 1u64])
+        i += 1u64
+    }
+    out
+}
+
+fn locale_name() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("LC_ALL") {
+        .Some(v) => { if !v.is_empty() { v } else { locale_fallback() } }
+        .None => locale_fallback(),
+    }
+}
+
+fn locale_fallback() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("LC_NUMERIC") {
+        .Some(v) => { if !v.is_empty() { v } else { lang_default() } }
+        .None => lang_default(),
+    }
+}
+
+fn lang_default() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("LANG") {
+        .Some(v) => v,
+        .None => "",
+    }
+}
+
+/// Non-whitespace chars; each run of whitespace within a line counts as one.
+pub fn count_characters(text: str) -> u64 {
+    let count: u64 = 0u64
+    for line in text.split("\n") {
+        let in_ws = false
+        for w: u32 in line.chars() {
+            if w == 32u32 || w == 9u32 || w == 13u32 {
+                if !in_ws { count += 1u64; in_ws = true }
+            } else {
+                count += 1u64
+                in_ws = false
+            }
+        }
+    }
+    count
+}
+
+fn is_cjk(c: u32) -> bool {
+    (c >= 0x3400u32 && c <= 0x4DBFu32) || (c >= 0x4E00u32 && c <= 0x9FFFu32)
+        || (c >= 0xF900u32 && c <= 0xFAFFu32) || (c >= 0x3040u32 && c <= 0x309Fu32)
+        || (c >= 0x30A0u32 && c <= 0x30FFu32) || (c >= 0xAC00u32 && c <= 0xD7AFu32)
+        || (c >= 0x1100u32 && c <= 0x11FFu32) || (c >= 0x20000u32 && c <= 0x2A6DFu32)
+        || (c >= 0x2A700u32 && c <= 0x2B81Fu32)
+}
+
+fn is_ws_scalar(c: u32) -> bool {
+    c == 32u32 || c == 9u32 || c == 10u32 || c == 13u32 || c == 11u32 || c == 12u32
+}
+
+fn is_alnum_scalar(c: u32) -> bool {
+    (c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32)
+        || (c >= 97u32 && c <= 122u32)
+        || (c >= 0x00C0u32 && c <= 0x024Fu32) || is_cjk(c)
+}
+
+pub fn count_words(text: str) -> u64 {
+    let count: u64 = 0u64
+    let cjk: u64 = 0u64
+    let other: bool = false
+    for w: u32 in text.chars() {
+        if is_ws_scalar(w) {
+            if cjk > 0u64 { count += cjk; if other { count += 1u64 } }
+            else if other { count += 1u64 }
+            cjk = 0u64
+            other = false
+        } else if is_cjk(w) {
+            cjk += 1u64
+        } else {
+            other = true
+        }
+    }
+    if cjk > 0u64 { count += cjk; if other { count += 1u64 } }
+    else if other { count += 1u64 }
+    count
+}
+
+pub fn count_tokens(text: str) -> u64 {
+    let count: u64 = 0u64
+    let run: u64 = 0u64
+    for w: u32 in text.chars() {
+        if is_alnum_scalar(w) && !is_cjk(w) {
+            run += 1u64
+            continue
+        }
+        if run > 0u64 {
+            count += 1u64 + (run - 1u64) / 6u64
+            run = 0u64
+        }
+        if !is_ws_scalar(w) { count += 1u64 }
+    }
+    if run > 0u64 { count += 1u64 + (run - 1u64) / 6u64 }
+    count
+}
+
+fn is_terminal(c: u32) -> bool {
+    c == 46u32 || c == 63u32 || c == 33u32 || c == 0x3002u32
+        || c == 0xFF1Fu32 || c == 0xFF01u32 || c == 0x2026u32 || c == 0xFF0Eu32
+}
+
+pub fn count_sentences(text: str) -> u64 {
+    let count: u64 = 0u64
+    for line in text.split("\n") {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let pending = false
+        for w: u32 in trimmed.chars() {
+            if is_terminal(w) {
+                count += 1u64
+                pending = false
+            } else if !is_ws_scalar(w) {
+                pending = true
+            }
+        }
+        if pending { count += 1u64 }
+    }
+    count
+}
+
+pub fn count_paragraphs(text: str) -> u64 {
+    let count: u64 = 0u64
+    let in_para = false
+    for line in text.split("\n") {
+        if line.trim().is_empty() {
+            in_para = false
+        } else if !in_para {
+            count += 1u64
+            in_para = true
+        }
+    }
+    count
+}
+
+pub fn compute(text: str) -> Stats {
+    let stripped = strip_markup(text)
+    Stats {
+        characters: count_characters(stripped),
+        words: count_words(stripped),
+        tokens: count_tokens(stripped),
+        sentences: count_sentences(stripped),
+        paragraphs: count_paragraphs(stripped),
+    }
+}
+
+/// Replace every match of `pattern` in `s` by `repl`.
+fn replace_regex(s: str, pattern: str, repl: str) -> str {
+    let m = try {
+        regex.Matcher.compile(pattern, regex.CompileOptions {})?
+    } catch {
+        regex.Refused { .. } => { return s.clone() }
+    }
+    let caps: Vec<regex.Captures> = m.captures_all(s)
+    if caps.len() == 0u64 { return s.clone() }
+    let out = ""
+    let at: u64 = 0u64
+    let i: u64 = 0u64
+    while i < caps.len() {
+        let c = caps[i]
+        let full = match c.get(0u64) { .Some(sp) => sp, .None => { i += 1u64; continue } }
+        out.push(s[at..full.lo])
+        if repl == "$1" {
+            match c.get(1u64) {
+                .Some(g) => out.push(s[g.lo..g.hi]),
+                .None => {}
+            }
+        } else {
+            out.push(repl)
+        }
+        at = full.hi
+        i += 1u64
+    }
+    out.push(s[at..])
+    out
+}
+
+fn is_rule_line(line: str) -> bool {
+    let t = line.trim()
+    if t.is_empty() { return false }
+    let first = t[0u64..1u64].clone()
+    if first != "-" && first != "*" && first != "_" { return false }
+    let total: u64 = 0u64
+    let ok = true
+    for w: u32 in t.chars() {
+        if w == 45u32 || w == 42u32 || w == 95u32 {
+            if t[0u64..1u64] != first { ok = false }
+            total += 1u64
+        } else if !is_ws_scalar(w) { ok = false }
+    }
+    ok && total >= 3u64
+}
+
+fn strip_list_marker(line: str) -> str {
+    let indent = leading_ws(line)
+    let rest = line[indent.len()..]
+    for prefix in ["- ", "* ", "+ "] {
+        if rest.starts_with(prefix) {
+            let after = rest[prefix.len()..]
+            for box_p in ["[ ] ", "[x] ", "[X] "] {
+                if after.starts_with(box_p) {
+                    return "${indent}${after[box_p.len()..]}"
+                }
+            }
+            return "${indent}${after}"
+        }
+    }
+    let b: [u8] = rest
+    let i: u64 = 0u64
+    while i < b.len() && b[i] >= 48u8 && b[i] <= 57u8 { i += 1u64 }
+    if i > 0u64 {
+        let after = rest[i..]
+        for p in [". ", ") "] {
+            if after.starts_with(p) { return "${indent}${after[p.len()..]}" }
+        }
+    }
+    line.clone()
+}
+
+fn leading_ws(line: str) -> str {
+    let b: [u8] = line
+    let i: u64 = 0u64
+    while i < b.len() && (b[i] == 32u8 || b[i] == 9u8) { i += 1u64 }
+    line[0u64..i].clone()
+}
+
+fn strip_quote_markers(line: str) -> str {
+    let s = line
+    while s.starts_with("> ") { s = s[2u64..] }
+    if s.starts_with(">") { s[1u64..].clone() } else { s.clone() }
+}
+
+fn strip_heading_marker(line: str) -> str {
+    let b: [u8] = line
+    let hashes: u64 = 0u64
+    while hashes < b.len() && b[hashes] == 35u8 { hashes += 1u64 }
+    if hashes >= 1u64 && hashes <= 6u64 && line[hashes..].starts_with(" ") {
+        line[hashes + 1u64..].clone()
+    } else { line.clone() }
+}
+
+/// Returns `""` for dropped lines (fence markers, rules, table separators),
+/// otherwise the stripped line text. `in_fence` carries fenced-code state.
+pub fn strip_one_line(line: str, in_fence: bool) -> (str, bool, bool) {
+    let trimmed = line.trim_start()
+    if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        ("", !in_fence, true)
+    } else if in_fence {
+        (line.clone(), true, false)
+    } else if is_rule_line(trimmed) {
+        ("", false, true)
+    } else {
+        let s = strip_list_marker(line)
+        s = strip_quote_markers(s)
+        s = strip_heading_marker(s)
+        if s.contains("|") {
+            let t = s.trim()
+            let sep = !t.is_empty()
+            for w: u32 in t.chars() {
+                if w != 45u32 && w != 124u32 && w != 58u32 && !is_ws_scalar(w) { sep = false }
+            }
+            if sep { return ("", false, true) }
+            s = s.replace("|", " ")
+        }
+        (strip_inline(s), false, false)
+    }
+}
+
+fn strip_inline(text: str) -> str {
+    let b: [u8] = text
+    let has_markup = false
+    let i: u64 = 0u64
+    while i < b.len() {
+        let c = b[i]
+        if c == 96u8 || c == 36u8 || c == 33u8 || c == 91u8 || c == 60u8
+            || c == 42u8 || c == 126u8 || c == 95u8 { has_markup = true; break }
+        i += 1u64
+    }
+    if !has_markup { return text.clone() }
+    let s = text.clone()
+    s = replace_regex(s, r"!\[([^\]\n]*)\]\([^)\n]*\)", "$1")
+    s = replace_regex(s, r"\[([^\]\n]*)\]\([^)\n]*\)", "$1")
+    s = replace_regex(s, r"\[\^[^\]\n]+\]", "")
+    s = replace_regex(s, r"\[\^[^\]\n]+\]:\s*", "")
+    s = replace_regex(s, r"\$\$([^$\n]+)\$\$", "$1")
+    replace_regex(s, r"\*\*\*|\*\*|__|~~|\*|_|`", "")
+}
+
+pub fn strip_markup(text: str) -> str {
+    let in_fence = false
+    let out = ""
+    let first = true
+    for line in text.split("\n") {
+        let (stripped, next, dropped) = strip_one_line(line, in_fence)
+        in_fence = next
+        if dropped { continue }
+        if !first { out.push("\n") }
+        out.push(stripped)
+        first = false
+    }
+    out
+}
+
+// ---- Incremental per-line statistics cache ------------------------------
+
+@derive(Copy, Eq)
+pub struct StatsState {
+    pub in_fence: bool = false
+    pub prev_blank: bool = true
+}
+
+pub struct StatsLine {
+    pub hash: u64 = 0u64
+    pub in_state: StatsState = StatsState {}
+    pub out_state: StatsState = StatsState {}
+    pub chars: u64 = 0u64
+    pub words: u64 = 0u64
+    pub tokens: u64 = 0u64
+    pub sentences: u64 = 0u64
+    pub para_start: u64 = 0u64
+    pub dropped: bool = false
+}
+
+pub struct StatsCache {
+    pub entries: Vec<StatsLine> = []
+    pub totals: Stats = Stats {}
+}
+
+pub fn StatsCache.new() -> StatsCache {
+    StatsCache {}
+}
+
+priv fn stats_process_line(line: str, st: StatsState) -> (StatsLine, StatsState) {
+    let (stripped, next_fence, dropped) = strip_one_line(line, st.in_fence)
+    if dropped {
+        return (
+            StatsLine {
+                hash: line_content_hash(line),
+                in_state: st,
+                out_state: StatsState { in_fence: next_fence, prev_blank: st.prev_blank },
+                dropped: true,
+            },
+            StatsState { in_fence: next_fence, prev_blank: st.prev_blank },
+        )
+    }
+    let blank = stripped.trim().is_empty()
+    let out = StatsState { in_fence: next_fence, prev_blank: blank }
+    let para = if !blank && st.prev_blank { 1u64 } else { 0u64 }
+    (
+        StatsLine {
+            hash: line_content_hash(line),
+            in_state: st,
+            out_state: out,
+            chars: count_characters(stripped.clone()),
+            words: count_words(stripped.clone()),
+            tokens: count_tokens(stripped.clone()),
+            sentences: count_sentences(stripped.clone()),
+            para_start: para,
+            dropped: false,
+        },
+        out,
+    )
+}
+
+priv fn stats_cache_retotal(mut cache: StatsCache) -> Stats {
+    let chars = 0u64
+    let words = 0u64
+    let tokens = 0u64
+    let sentences = 0u64
+    let paras = 0u64
+    for e in cache.entries {
+        if !e.dropped {
+            chars += e.chars
+            words += e.words
+            tokens += e.tokens
+            sentences += e.sentences
+            paras += e.para_start
+        }
+    }
+    cache.totals = Stats {
+        characters: chars,
+        words: words,
+        tokens: tokens,
+        sentences: sentences,
+        paragraphs: paras,
+    }
+    cache.totals
+}
+
+/// Sync the incremental stats line cache with `text` and return totals.
+pub fn stats_cache_update(mut cache: StatsCache, text: str) -> Stats {
+    let lines = text.split("\n")
+    let count = lines.len()
+    if cache.entries.len() != count {
+        let fresh: Vec<StatsLine> = []
+        let state = StatsState {}
+        let i = 0u64
+        while i < count {
+            let (entry, out) = stats_process_line(lines[i], state)
+            fresh.push(entry)
+            state = out
+            i += 1u64
+        }
+        cache.entries = fresh
+        return stats_cache_retotal(mut cache)
+    }
+    let changed = Vec.filled<u64>(count, 0u64)
+    let state = StatsState {}
+    let i = 0u64
+    while i < count {
+        let line = lines[i]
+        let h = line_content_hash(line)
+        let entry = cache.entries[i]
+        if entry.hash == h && entry.in_state == state {
+            state = entry.out_state
+        } else {
+            let (new_entry, out) = stats_process_line(line, state)
+            cache.entries[i] = new_entry
+            state = out
+            changed[i] = 1u64
+        }
+        i += 1u64
+    }
+    let any = false
+    for c in changed {
+        if c != 0u64 { any = true }
+    }
+    if any { stats_cache_retotal(mut cache) } else { cache.totals }
+}
+
+// ---- Tests ---------------------------------------------------------------
+
+test "stats_character_definition" {
+    assert count_characters("hello world") == 11u64
+    assert count_characters("a  b\t\tc") == 5u64
+    assert count_characters("a\nb") == 2u64
+    assert count_characters("") == 0u64
+}
+
+test "stats_words_and_cjk" {
+    assert count_words("hello world foo") == 3u64
+    assert count_words("  spaced   out  ") == 2u64
+    assert count_words("") == 0u64
+    assert count_words("你好世界") == 4u64
+    assert count_words("你好 world") == 3u64
+}
+
+test "stats_tokens" {
+    assert count_tokens("hello world") == 2u64
+    assert count_tokens("abcdefgh") == 2u64
+    assert count_tokens("internationalization") == 4u64
+    assert count_tokens("Hello, world!") == 4u64
+    assert count_tokens("你好世界") == 4u64
+    assert count_tokens("   \t\n ") == 0u64
+}
+
+test "stats_sentences_paragraphs_readtime" {
+    assert count_sentences("One. Two? Three!") == 3u64
+    assert count_sentences("First.\nSecond line") == 2u64
+    assert count_sentences("中文。句子！") == 2u64
+    assert count_sentences("") == 0u64
+    assert count_paragraphs("a\n\nb\nc\n\nd") == 3u64
+    assert count_paragraphs("") == 0u64
+    assert read_time(200u64) == "0:01:00"
+    assert read_time(100u64) == "0:00:30"
+    assert read_time(12000u64) == "1:00:00"
+    assert read_time(0u64) == "0:00:00"
+}
+
+test "stats_strip_markup" {
+    assert strip_markup("**bold** and _i_") == "bold and i"
+    assert strip_markup("see [the label](https://x.example)") == "see the label"
+    assert strip_markup("![alt text](img.png)") == "alt text"
+    let text = "# Title\n\n- one\n- two\n\n> quoted\n\n---\n\nbody"
+    let stripped = strip_markup(text)
+    assert !stripped.contains("#")
+    assert !stripped.contains("- one")
+    assert stripped.contains("one")
+    assert !stripped.contains(">")
+    assert !stripped.contains("---")
+    assert stripped.contains("body")
+    let fence = strip_markup("```\ncode line\n```\ntext")
+    assert fence.contains("code line")
+    assert !fence.contains("```")
+}
+
+test "stats_tables_footnotes" {
+    let t = strip_markup("| a | b |\n|---|---|\n| 1 | 2 |\nsee[^1]\n\n[^1]: note")
+    assert !t.contains("|")
+    assert !t.contains("[^1]")
+    assert t.contains("note")
+    assert t.contains("1")
+}
+
+test "stats_compute_end_to_end" {
+    let text = "# Hello\n\nThis is **bold** text. Second sentence!\n\n- item one\n- item two\n"
+    let st = compute(text)
+    assert st.paragraphs == 3u64
+    assert st.words >= 10u64
+    assert st.sentences >= 2u64
+    assert st.tokens >= st.words
+}
+
+test "stats_grouping_and_names" {
+    assert Statistic.parse_name("read_time") == .Some(.ReadTime)
+    assert Statistic.name(.Tokens) == "tokens"
+    assert group_with_sep(1234567u64, ",") == "1,234,567"
+    assert group_with_sep(42u64, ".") == "42"
+}
+
+test "stats_cache_matches_compute_through_edits" {
+    let a = "# Hello\n\nThis is **bold** text. Second sentence!\n\n- item one\n- item two\n"
+    let cache = StatsCache.new()
+    let sa = stats_cache_update(mut cache, a)
+    let ca = compute(a)
+    assert sa.characters == ca.characters
+    assert sa.words == ca.words
+    assert sa.tokens == ca.tokens
+    assert sa.sentences == ca.sentences
+    assert sa.paragraphs == ca.paragraphs
+    let b = "# Hello\n\nThis is **BOLD** text. Second sentence!\n\n- item one\n- item two\n"
+    let sb = stats_cache_update(mut cache, b)
+    let cb = compute(b)
+    assert sb.words == cb.words
+    assert sb.sentences == cb.sentences
+    assert sb.paragraphs == cb.paragraphs
+    let c = "# Hello\n\n```\ncode line\n```\n\nNew para.\n"
+    let sc = stats_cache_update(mut cache, c)
+    let cc = compute(c)
+    assert sc.characters == cc.characters
+    assert sc.words == cc.words
+    assert sc.tokens == cc.tokens
+    assert sc.sentences == cc.sentences
+    assert sc.paragraphs == cc.paragraphs
+}
+
+test "stats_cache_blank_and_fence_paragraph_state" {
+    let text = "one\n\n```\nx\n```\n\ntwo"
+    let cache = StatsCache.new()
+    let s = stats_cache_update(mut cache, text)
+    let c = compute(text)
+    assert s.paragraphs == c.paragraphs
+    assert s.words == c.words
+}

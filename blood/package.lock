@@ -1,0 +1,34 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "gobject"
+      url: "https://github.com/nskier/blood-gtk.git"
+      version: "0.4.0"
+      ref: "refs/tags/v0.4.0"
+      commit: "513d1b1ba3cc89c33e37b5826cf91f4ffdfccb89"
+      hash: "blake3:73805f63eb20f335485b1e516c6ea143f2767fcf8239dadd8ef56101ef6ea44b"
+      path: "pkg/gobject"
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "gtk"
+      url: "https://github.com/nskier/blood-gtk.git"
+      version: "0.4.0"
+      ref: "refs/tags/v0.4.0"
+      commit: "513d1b1ba3cc89c33e37b5826cf91f4ffdfccb89"
+      hash: "blake3:aa6412fe10f7db5ac41027310ea7b6311d3abe17ca40d02c1e952b08c8c74ed7"
+      path: "pkg/gtk"
+      deps: ["gobject"]
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "regex"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:dafa68882863000d06eb17bad561261bfc732f9e62593191d47f14a988cad823"
+      path: "pkg/regex"
+    }
+  ]
+}

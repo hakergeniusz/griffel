@@ -1,0 +1,760 @@
+/// Export (`03-behavior/08-export.md`): quick exports, the advanced format
+/// table and option matrix, HTML document wrapping and Copy HTML.
+/// Conversions run through Pandoc with the same safe built-in Markdown
+/// fallback as the preview. Clean-room Blood port of the reference export
+/// rules; the argument builder and path rewriter are pure and unit-tested.
+namespace griffel
+
+@derive(Copy, Eq, Show)
+pub enum ExportKind {
+    TypstPdf
+    LatexPdf
+    ReferenceDoc
+    Reveal
+    DzSlides
+    PlainHtml
+    Other
+}
+
+@derive(Eq, Show)
+pub struct ExportFormat {
+    pub name: str
+    pub ext: str
+    pub target: str
+    pub kind: ExportKind
+    pub needs_tex: bool
+    pub standalone_ok: bool
+    pub toc_ok: bool
+    pub number_sections_ok: bool
+    pub page_size_ok: bool
+    pub slide_size_ok: bool
+    pub self_contained_ok: bool
+    pub highlight_ok: bool
+    pub incremental_ok: bool
+}
+
+@derive(Eq, Show)
+pub struct ExportOptions {
+    pub standalone: bool = true
+    pub rel_to_abs: bool = false
+    pub toc: bool = false
+    pub number_sections: bool = false
+    pub page_size: str = "a4"
+    pub wide_slides: bool = false
+    pub self_contained: bool = false
+    pub highlight: bool = true
+    pub highlight_style: u64 = 0u64
+    pub incremental: bool = false
+}
+
+/// Optional materialized reference/template asset paths.
+@derive(Eq, Show)
+pub struct ExportAssets {
+    pub typst_template: str = ""
+    pub odt_a4: str = ""
+    pub odt_letter: str = ""
+    pub docx_a4: str = ""
+    pub docx_letter: str = ""
+}
+
+pub const HIGHLIGHT_COUNT: u64 = 7u64
+
+pub fn highlight_style_at(index: u64) -> str {
+    match index {
+        1u64 => "kate",
+        2u64 => "monochrome",
+        3u64 => "espresso",
+        4u64 => "zenburn",
+        5u64 => "haddock",
+        6u64 => "tango",
+        _ => "pygments",
+    }
+}
+
+pub fn highlight_style_index(name: str) -> u64 {
+    let i = 0u64
+    while i < HIGHLIGHT_COUNT {
+        if highlight_style_at(i) == name { return i }
+        i += 1u64
+    }
+    0u64
+}
+
+pub fn page_size_label(id: str) -> str {
+    if id == "letter" { "Letter" } else { "A4" }
+}
+
+pub fn page_size_id_at(index: u64) -> str {
+    if index == 1u64 { "letter" } else { "a4" }
+}
+
+pub fn page_size_index(id: str) -> u64 {
+    if id == "letter" { 1u64 } else { 0u64 }
+}
+
+fn make_fmt(name: str, ext: str, target: str, kind: ExportKind, needs_tex: bool,
+             standalone_ok: bool, toc_ok: bool, number_sections_ok: bool,
+             page_size_ok: bool, slide_size_ok: bool, self_contained_ok: bool,
+             highlight_ok: bool, incremental_ok: bool) -> ExportFormat {
+    ExportFormat {
+        name: name.clone(),
+        ext: ext.clone(),
+        target: target.clone(),
+        kind: kind,
+        needs_tex: needs_tex,
+        standalone_ok: standalone_ok,
+        toc_ok: toc_ok,
+        number_sections_ok: number_sections_ok,
+        page_size_ok: page_size_ok,
+        slide_size_ok: slide_size_ok,
+        self_contained_ok: self_contained_ok,
+        highlight_ok: highlight_ok,
+        incremental_ok: incremental_ok,
+    }
+}
+
+pub fn export_format_count() -> u64 { 19u64 }
+
+/// Format table and option visibility from `08-export.md` §2/§2.1.
+pub fn export_format(idx: u64) -> ExportFormat {
+    match idx {
+        0u64 => make_fmt("PDF (Typst engine)", "pdf", "typst", .TypstPdf, false,
+                         false, true, true, true, false, false, false, false),
+        1u64 => make_fmt("PDF (LaTeX/XeLaTeX engine)", "pdf", "latex", .LatexPdf, true,
+                         false, true, true, true, false, false, true, false),
+        2u64 => make_fmt("LibreOffice Text Document", "odt", "odt", .ReferenceDoc, false,
+                         false, false, false, true, false, false, false, false),
+        3u64 => make_fmt("Microsoft Word", "docx", "docx", .ReferenceDoc, false,
+                         false, false, false, true, false, false, false, false),
+        4u64 => make_fmt("EPUB v3", "epub", "epub3", .Other, false,
+                         false, true, false, false, false, false, false, false),
+        5u64 => make_fmt("HTML5 Slideshow (reveal.js)", "html", "revealjs", .Reveal, false,
+                         false, true, false, false, false, false, false, true),
+        6u64 => make_fmt("LaTeX Beamer Slideshow, PDF", "pdf", "beamer", .LatexPdf, true,
+                         false, true, true, true, true, false, true, true),
+        7u64 => make_fmt("LaTeX Beamer Slideshow, TeX source", "tex", "beamer", .Other, false,
+                         true, true, true, true, true, false, true, true),
+        8u64 => make_fmt("HTML5 Slideshow (DZSlides)", "html", "html5", .DzSlides, false,
+                         false, false, false, false, false, false, false, true),
+        9u64 => make_fmt("LaTeX", "tex", "latex", .Other, false,
+                         true, true, true, true, false, false, true, false),
+        10u64 => make_fmt("HTML", "html", "html5", .PlainHtml, false,
+                          true, true, true, false, false, true, true, false),
+        11u64 => make_fmt("MediaWiki Markup", "txt", "mediawiki", .Other, false,
+                          true, false, false, false, false, false, false, false),
+        12u64 => make_fmt("DokuWiki Markup", "txt", "dokuwiki", .Other, false,
+                          true, false, false, false, false, false, false, false),
+        13u64 => make_fmt("ConTeXt", "tex", "context", .Other, false,
+                          true, true, true, true, false, false, false, false),
+        14u64 => make_fmt("Textile", "txt", "textile", .Other, false,
+                          true, false, false, false, false, false, false, false),
+        15u64 => make_fmt("reStructuredText", "txt", "rst", .Other, false,
+                          true, false, false, false, false, false, false, false),
+        16u64 => make_fmt("Texinfo", "texi", "texinfo", .Other, false,
+                          true, true, true, false, false, false, false, false),
+        17u64 => make_fmt("Rich Text Format", "rtf", "rtf", .Other, false,
+                          true, false, false, false, false, false, false, false),
+        18u64 => make_fmt("Groff Man", "man", "man", .Other, false,
+                          true, false, false, false, false, false, false, false),
+        _ => make_fmt("HTML", "html", "html5", .PlainHtml, false,
+                      true, true, true, false, false, true, true, false),
+    }
+}
+
+/// Quick export targets: PDF (Typst), ODT, HTML.
+pub fn quick_export_index(kind: str) -> u64 {
+    match kind {
+        "pdf" => 0u64,
+        "odt" => 2u64,
+        _ => 10u64,
+    }
+}
+
+/// Action id for a format button in the advanced export dialog.
+pub fn fmt_action(idx: u64) -> str {
+    "export_fmt_${idx}"
+}
+
+pub fn parse_fmt_action(action: str) -> Option<u64> {
+    if !action.starts_with("export_fmt_") { return .None }
+    let rest = action[11u64..].clone()
+    if rest.is_empty() { return .None }
+    try {
+        .Some(std.num.parse_u64(rest)?)
+    } catch {
+        std.Malformed { .. } => .None
+        std.Overflow { .. } => .None
+    }
+}
+
+/// Whether a tool is runnable (`--version` exits zero).
+pub fn tool_available(name: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(name)
+    std.sys.arg(mut cmd, "--version")
+    std.sys.timeout(mut cmd, 4000000000u64)
+    try {
+        std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+        std.sys.Nonzero { .. } => false
+    }
+}
+
+/// Whether the chosen format's engine prerequisites are missing; returns a
+/// user-facing error message in that case.
+pub fn export_blocker(fmt: ExportFormat) -> str needs { std.sys.Process } {
+    if fmt.kind == .TypstPdf && !tool_available("typst") {
+        return "Typst engine was not found. Install Typst (https://typst.app) to export PDF."
+    }
+    if fmt.needs_tex && !tool_available("xelatex") {
+        return "TeX installation not found. Install TeX Live (xelatex) to export this format."
+    }
+    ""
+}
+
+/// Install command shown in the missing-TeX guidance page (copied to the
+/// clipboard by the dialog's copy button). The plain form is the packaged
+/// install; the flatpak variant is for sandboxed installs.
+pub fn tex_install_command(sandboxed: bool) -> str {
+    if sandboxed {
+        "flatpak install flathub org.freedesktop.Sdk.Extension.texlive//24.08"
+    } else {
+        "sudo apt install texlive-xetex texlive-latex-extra"
+    }
+}
+
+pub fn tex_warning_text(sandboxed: bool) -> str {
+    if sandboxed {
+        "This format needs a TeX installation. Install the TeX Live SDK extension for the sandbox (or run Griffel outside the sandbox) and try again."
+    } else {
+        "This format needs a LaTeX toolchain (xelatex), but none was found on this system. Install TeX Live (for example the texlive-xetex package) and try again."
+    }
+}
+
+/// Rewrite inline relative Markdown link/image targets to absolute paths
+/// anchored at `dir` (`08-export.md` §2.1). URLs, absolute paths, anchors,
+/// mailto: and data: targets are left untouched.
+pub fn rewrite_relative_to_absolute(text: str, dir: str) -> str {
+    if dir.is_empty() { return text.clone() }
+    let b: [u8] = text
+    let out = ""
+    let i = 0u64
+    let last = 0u64
+    while i + 2u64 < b.len {
+        if b[i] == 93u8 && b[i + 1u64] == 40u8 {
+            // "](" — copy up to and including the delimiter, then scan the target.
+            let t0 = i + 2u64
+            let j = t0
+            let whitespace = false
+            while j < b.len && b[j] != 41u8 {
+                if b[j] == 32u8 || b[j] == 9u8 || b[j] == 10u8 || b[j] == 13u8 {
+                    whitespace = true
+                    break
+                }
+                j += 1u64
+            }
+            if !whitespace && j < b.len && j > t0 {
+                let target = text[t0..j].clone()
+                let skip = target.is_empty() || target.starts_with("#")
+                    || target.starts_with("/") || target.contains("://")
+                    || target.starts_with("mailto:") || target.starts_with("data:")
+                out.push(text[last..t0])
+                if skip {
+                    out.push(target)
+                } else {
+                    let joined = std.path.join(dir.clone(), target)
+                    out.push(std.path.normalize(joined))
+                }
+                out.push(")")
+                last = j + 1u64
+                i = j + 1u64
+                continue
+            }
+        }
+        i += 1u64
+    }
+    out.push(text[last..])
+    out
+}
+
+fn run_pandoc_fragment_ext(text: str, toc: bool, embed: bool, base_dir: str,
+                           format_id: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("pandoc")
+    std.sys.arg(mut cmd, "--from")
+    std.sys.arg(mut cmd, pandoc_flavor(format_id, false))
+    std.sys.arg(mut cmd, "--to")
+    std.sys.arg(mut cmd, "html5")
+    std.sys.arg(mut cmd, "--mathml")
+    std.sys.arg(mut cmd, "--wrap=none")
+    if toc { std.sys.arg(mut cmd, "--toc") }
+    if embed { std.sys.arg(mut cmd, "--embed-resources") }
+    if !base_dir.is_empty() {
+        std.sys.arg(mut cmd, "--resource-path")
+        std.sys.arg(mut cmd, base_dir.clone())
+    }
+    std.sys.timeout(mut cmd, 20000000000u64)
+    let child = try { std.sys.spawn_stdin(cmd)? } catch {
+        std.sys.IoError { .. } => { return .None }
+    }
+    let bytes = std.bytes.of_str(text)
+    let wrote = try {
+        child.write_all(bytes.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !wrote {
+        child.abort()
+        return .None
+    }
+    child.close_stdin()
+    let out = try { child.close()? } catch {
+        std.sys.IoError { .. } => { return .None }
+    }
+    match out.status {
+        .Code { code } => {
+            if code == 0u8 && !out.stdout.is_empty() { .Some(out.stdout) } else { .None }
+        }
+        _ => .None,
+    }
+}
+
+/// HTML body fragment (no standalone wrapper), for Copy HTML, using the
+/// selected input flavor.
+pub fn html_fragment_format(text: str, format_id: str) -> str needs { std.sys.Process } {
+    match run_pandoc_fragment_ext(text, false, false, "", format_id) {
+        .Some(fragment) => fragment,
+        .None => markdown_to_html(text),
+    }
+}
+
+pub fn html_fragment(text: str) -> str needs { std.sys.Process } {
+    html_fragment_format(text, "markdown")
+}
+
+/// Standalone HTML export document using the app's preview stylesheet and
+/// the safe fallback renderer when Pandoc is unavailable.
+pub fn export_html_document(text: str, dark: bool, toc: bool) -> str needs { std.sys.Process } {
+    export_html_document_ext(text, dark, toc, false, "")
+}
+
+pub fn export_html_document_ext(text: str, dark: bool, toc: bool, embed: bool,
+                                base_dir: str) -> str needs { std.sys.Process } {
+    export_html_document_scheme(text, if dark { "dark" } else { "light" }, dark,
+                                toc, embed, base_dir, "markdown")
+}
+
+/// Scheme-aware HTML export; applies relative->absolute rewriting when
+/// requested and threads the input flavor through Pandoc.
+pub fn export_html_document_scheme(text: str, scheme: str, system_dark: bool, toc: bool,
+                                   embed: bool, base_dir: str, format_id: str) -> str
+needs { std.sys.Process } {
+    let fragment = match run_pandoc_fragment_ext(text, toc, embed, base_dir, format_id) {
+        .Some(f) => f,
+        .None => markdown_to_html(text),
+    }
+    preview_page_scheme(fragment, scheme, system_dark)
+}
+
+/// Build the Pandoc argument list for a format/options combination. Pure so
+/// the option matrix is unit-testable; the caller adds stdin/output as
+/// needed (HTML is written through the built-in wrapper).
+pub fn pandoc_args(idx: u64, opts: ExportOptions, path: str, base_dir: str,
+                   format_id: str, assets: ExportAssets) -> Vec<str> {
+    let fmt = export_format(idx)
+    let a: Vec<str> = []
+    a.push("--from")
+    a.push(pandoc_flavor(format_id, false))
+    a.push("--to")
+    let to = if fmt.kind == .TypstPdf || (fmt.kind == .LatexPdf && fmt.target != "beamer") {
+        "pdf"
+    } else {
+        fmt.target.clone()
+    }
+    a.push(to)
+    if fmt.kind == .TypstPdf {
+        if !assets.typst_template.is_empty() {
+            a.push("--template")
+            a.push(assets.typst_template.clone())
+        }
+        a.push("--pdf-engine=typst")
+    } else if fmt.kind == .LatexPdf {
+        a.push("--pdf-engine=xelatex")
+    } else if fmt.kind == .ReferenceDoc {
+        let doc = if fmt.ext == "odt" {
+            if opts.page_size == "letter" { assets.odt_letter.clone() } else { assets.odt_a4.clone() }
+        } else {
+            if opts.page_size == "letter" { assets.docx_letter.clone() } else { assets.docx_a4.clone() }
+        }
+        if !doc.is_empty() {
+            a.push("--reference-doc")
+            a.push(doc)
+        }
+    } else if fmt.kind == .Reveal {
+        a.push("--standalone")
+        a.push("-V")
+        a.push("revealjs-url=reveal.js")
+    } else if fmt.kind == .DzSlides {
+        a.push("--standalone")
+    } else if fmt.kind == .PlainHtml {
+        if opts.self_contained && fmt.self_contained_ok {
+            a.push("--standalone")
+            a.push("--embed-resources")
+        } else if opts.standalone && fmt.standalone_ok {
+            a.push("--standalone")
+        }
+    } else if opts.standalone && fmt.standalone_ok {
+        a.push("--standalone")
+    }
+    if fmt.page_size_ok && fmt.kind != .ReferenceDoc {
+        a.push("-V")
+        a.push("papersize=${page_size_id_at(page_size_index(opts.page_size.clone()))}")
+    }
+    if opts.toc && fmt.toc_ok {
+        a.push("--toc")
+    }
+    if opts.number_sections && fmt.number_sections_ok {
+        a.push("--number-sections")
+    }
+    if opts.incremental && fmt.incremental_ok {
+        a.push("-i")
+    }
+    if opts.highlight && fmt.highlight_ok {
+        a.push("--highlight-style")
+        a.push(highlight_style_at(opts.highlight_style))
+    }
+    if fmt.slide_size_ok && opts.wide_slides {
+        a.push("-V")
+        a.push("aspectratio=169")
+    }
+    if !base_dir.is_empty() {
+        a.push("--resource-path")
+        a.push(base_dir.clone())
+    }
+    a.push("--output")
+    a.push(path.clone())
+    a
+}
+
+/// Resolve the bundle's `export/` resource directory from common relative
+/// locations (repo checkout or installed prefix). Empty when unavailable.
+pub fn resource_export_dir_host() -> str needs { std.sys.Fs, std.sys.Env } {
+    let from_env = std.sys.Env.var("GRIFFEL_RESOURCES") ?? ""
+    if !from_env.is_empty() {
+        let candidate = std.path.join(from_env, "export")
+        if try { std.sys.Fs.exists(candidate.clone())? } catch { std.sys.IoError { .. } => false } {
+            return candidate
+        }
+    }
+    let candidates: Vec<str> = [
+        "resources/export",
+        "../resources/export",
+        "/usr/share/griffel/resources/export",
+        "/usr/local/share/griffel/resources/export",
+    ]
+    for c in candidates {
+        if try { std.sys.Fs.exists(c.clone())? } catch { std.sys.IoError { .. } => false } {
+            return c.clone()
+        }
+    }
+    ""
+}
+
+pub fn export_assets_host() -> ExportAssets needs { std.sys.Fs, std.sys.Env } {
+    let dir = resource_export_dir_host()
+    if dir.is_empty() { return ExportAssets {} }
+    let assets = ExportAssets {}
+    let typst = std.path.join(dir.clone(), "typst-template.typ")
+    if try { std.sys.Fs.exists(typst.clone())? } catch { std.sys.IoError { .. } => false } {
+        assets.typst_template = typst
+    }
+    let odt_a4 = std.path.join(dir.clone(), "reference-odt-a4.odt")
+    if try { std.sys.Fs.exists(odt_a4.clone())? } catch { std.sys.IoError { .. } => false } {
+        assets.odt_a4 = odt_a4
+    }
+    let odt_l = std.path.join(dir.clone(), "reference-odt-letter.odt")
+    if try { std.sys.Fs.exists(odt_l.clone())? } catch { std.sys.IoError { .. } => false } {
+        assets.odt_letter = odt_l
+    }
+    let docx_a4 = std.path.join(dir.clone(), "reference-docx-a4.docx")
+    if try { std.sys.Fs.exists(docx_a4.clone())? } catch { std.sys.IoError { .. } => false } {
+        assets.docx_a4 = docx_a4
+    }
+    let docx_l = std.path.join(dir.clone(), "reference-docx-letter.docx")
+    if try { std.sys.Fs.exists(docx_l.clone())? } catch { std.sys.IoError { .. } => false } {
+        assets.docx_letter = docx_l
+    }
+    assets
+}
+
+/// Copy the bundled reveal.js tree into `folder/reveal.js/` so the
+/// exported HTML's relative `revealjs-url` resolves. Best-effort: missing
+/// resource files are skipped.
+pub fn copy_reveal_library_host(folder: str) needs { std.sys.Fs, std.sys.Env } {
+    let root = resource_export_dir_host()
+    if root.is_empty() { return }
+    let manifest_path = std.path.join(root.clone(), "reveal-files.txt")
+    let manifest = try { std.sys.Fs.read_text(manifest_path)? } catch {
+        std.sys.IoError { .. } => { return }
+        std.Malformed { .. } => { return }
+    }
+    for raw in manifest.split("\n") {
+        let rel = raw.trim()
+        if rel.is_empty() { continue }
+        let src = std.path.join(root, rel.clone())
+        let bytes = try { std.sys.Fs.read(src)? } catch { std.sys.IoError { .. } => { continue } }
+        let dst = std.path.join(folder, rel.clone())
+        let parent = std.path.parent(dst.clone()) ?? ""
+        if !parent.is_empty() {
+            let _ = try {
+                std.sys.Fs.make_dir_all(parent)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+        }
+        let _ = try {
+            std.sys.Fs.write_atomic(dst.clone(), bytes.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+}
+
+/// Convert `text` into the export format at `idx` and write it to `path`.
+/// Returns the success toast text or a user-facing error message.
+pub fn export_to_file(text: str, idx: u64, path: str, opts: ExportOptions, dark: bool) -> Result<str, str>
+needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    export_to_file_full(text, idx, path, opts, if dark { "dark" } else { "light" }, dark,
+                        "", "markdown")
+}
+
+/// Export with the document's folder as Pandoc's resource path so relative
+/// images/assets resolve and can be embedded.
+pub fn export_to_file_in(text: str, idx: u64, path: str, opts: ExportOptions, dark: bool,
+                         base_dir: str) -> Result<str, str>
+needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    export_to_file_full(text, idx, path, opts, if dark { "dark" } else { "light" }, dark,
+                        base_dir, "markdown")
+}
+
+pub fn export_to_file_full(text: str, idx: u64, path: str, opts: ExportOptions,
+                           scheme: str, system_dark: bool, base_dir: str,
+                           format_id: str) -> Result<str, str>
+needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let fmt = export_format(idx)
+    let blocker = export_blocker(fmt)
+    if !blocker.is_empty() { return .Err(blocker) }
+    let doc_dir = if base_dir.is_empty() { doc_folder("") } else { base_dir.clone() }
+    let source = text.clone()
+    if opts.rel_to_abs && !doc_dir.is_empty() {
+        source = rewrite_relative_to_absolute(source, doc_dir.clone())
+    }
+    if fmt.kind == .PlainHtml {
+        let toc = opts.toc && fmt.toc_ok
+        let embed = opts.self_contained && fmt.self_contained_ok
+        let html = export_html_document_scheme(source, scheme, system_dark, toc, embed,
+                                               base_dir.clone(), format_id)
+        if write_file_text(path, html) {
+            .Ok("Exported ${fmt.name}")
+        } else {
+            .Err("Could not write export file")
+        }
+    } else {
+        let assets = export_assets_host()
+        let args = pandoc_args(idx, opts, path.clone(), base_dir.clone(), format_id, assets)
+        let cmd = std.sys.command("pandoc")
+        for arg in args {
+            std.sys.arg(mut cmd, arg)
+        }
+        std.sys.timeout(mut cmd, 60000000000u64)
+        let child = try { std.sys.spawn_stdin(cmd)? } catch {
+            std.sys.IoError { .. } => { return .Err("Pandoc was not found or could not start") }
+        }
+        let bytes = std.bytes.of_str(source)
+        let wrote = try {
+            child.write_all(bytes.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !wrote {
+            child.abort()
+            return .Err("Export failed")
+        }
+        child.close_stdin()
+        let out = try { child.close()? } catch {
+            std.sys.IoError { .. } => { return .Err("Export failed") }
+        }
+        let ok = match out.status {
+            .Code { code } => code == 0u8,
+            _ => false,
+        }
+        if !ok { return .Err("Export failed") }
+        let written = try { std.sys.Fs.exists(path.clone())? } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !written { return .Err("Export failed") }
+        if fmt.kind == .Reveal {
+            let parent = std.path.parent(path.clone()) ?? ""
+            if !parent.is_empty() { copy_reveal_library_host(parent) }
+        }
+        .Ok("Exported ${fmt.name}")
+    }
+}
+
+test "export_format_table" {
+    assert export_format_count() == 19u64
+    let pdf = export_format(0u64)
+    assert pdf.name == "PDF (Typst engine)"
+    assert pdf.ext == "pdf"
+    assert pdf.kind == .TypstPdf
+    let latex = export_format(1u64)
+    assert latex.kind == .LatexPdf
+    assert latex.needs_tex
+    let odt = export_format(2u64)
+    assert odt.name == "LibreOffice Text Document"
+    assert odt.ext == "odt"
+    let html = export_format(10u64)
+    assert html.name == "HTML"
+    assert html.ext == "html"
+    assert html.kind == .PlainHtml
+    assert html.standalone_ok && html.toc_ok && html.self_contained_ok
+    assert html.number_sections_ok && html.highlight_ok
+    assert !html.page_size_ok && !html.incremental_ok
+    let reveal = export_format(5u64)
+    assert reveal.kind == .Reveal
+    assert reveal.toc_ok && reveal.incremental_ok
+    assert !reveal.standalone_ok && !reveal.highlight_ok
+    let beamer = export_format(6u64)
+    assert beamer.slide_size_ok && beamer.highlight_ok && beamer.incremental_ok
+    assert beamer.needs_tex && beamer.page_size_ok
+    let odt_fmt = export_format(2u64)
+    assert odt_fmt.page_size_ok
+    assert !odt_fmt.standalone_ok && !odt_fmt.toc_ok && !odt_fmt.highlight_ok
+    let man = export_format(18u64)
+    assert man.name == "Groff Man"
+    assert man.ext == "man"
+    assert man.standalone_ok && !man.toc_ok
+    assert quick_export_index("pdf") == 0u64
+    assert quick_export_index("odt") == 2u64
+    assert quick_export_index("html") == 10u64
+    assert quick_export_index("unknown") == 10u64
+    assert fmt_action(7u64) == "export_fmt_7"
+    assert parse_fmt_action("export_fmt_7") == .Some(7u64)
+    assert parse_fmt_action("export_fmt_") is .None
+    assert parse_fmt_action("export_fmt_x") is .None
+    assert parse_fmt_action("other") is .None
+    assert highlight_style_at(0u64) == "pygments"
+    assert highlight_style_at(6u64) == "tango"
+    assert highlight_style_index("zenburn") == 4u64
+    assert page_size_id_at(1u64) == "letter"
+    assert page_size_index("letter") == 1u64
+}
+
+test "export_options_and_fallback" {
+    let opts = ExportOptions {}
+    assert opts.standalone
+    assert !opts.toc
+    assert !opts.self_contained
+    assert opts.highlight
+    assert opts.highlight_style == 0u64
+    assert opts.page_size == "a4"
+    let custom = ExportOptions { standalone: false, toc: true, self_contained: true }
+    assert custom == ExportOptions { standalone: false, toc: true, self_contained: true }
+    // The safe fallback renderer produces a complete page on its own.
+    let page = preview_page(markdown_to_html("# Exported\n\n**bold**"), false)
+    assert page.contains("<!doctype html>")
+    assert page.contains("<h1>Exported</h1>")
+    assert page.contains("<strong>bold</strong>")
+    assert page.contains("</style>")
+}
+
+test "export_option_matrix_args" {
+    let opts = ExportOptions {
+        standalone: true,
+        toc: true,
+        number_sections: true,
+        page_size: "letter",
+        wide_slides: true,
+        highlight: true,
+        highlight_style: 6u64,
+        incremental: true,
+        self_contained: true,
+        rel_to_abs: false,
+    }
+    let html = pandoc_args(10u64, opts, "/tmp/out.html", "/docs", "gfm", ExportAssets {})
+    assert html.contains("--from")
+    assert html.contains("gfm")
+    assert html.contains("--toc")
+    assert html.contains("--number-sections")
+    assert html.contains("--highlight-style")
+    assert html.contains("tango")
+    assert html.contains("--embed-resources")
+    assert !html.contains("--pdf-engine=xelatex")
+    let beamer = pandoc_args(6u64, opts, "/tmp/out.pdf", "", "markdown_strict", ExportAssets {})
+    assert beamer.contains("beamer")
+    assert beamer.contains("--pdf-engine=xelatex")
+    assert beamer.contains("aspectratio=169")
+    assert beamer.contains("papersize=letter")
+    assert beamer.contains("-i")
+    let tex = pandoc_args(9u64, ExportOptions { highlight: false }, "/tmp/out.tex", "", "markdown", ExportAssets {})
+    assert tex.contains("--standalone")
+    assert !tex.contains("--highlight-style")
+    let odt = pandoc_args(2u64, opts, "/tmp/out.odt", "", "markdown",
+                          ExportAssets { odt_letter: "/r/odt-letter.odt" })
+    assert odt.contains("--reference-doc")
+    assert odt.contains("/r/odt-letter.odt")
+    let typst = pandoc_args(0u64, opts, "/tmp/out.pdf", "", "commonmark",
+                            ExportAssets { typst_template: "/r/t.typ" })
+    assert typst.contains("--template")
+    assert typst.contains("/r/t.typ")
+    assert typst.contains("--pdf-engine=typst")
+}
+
+test "export_relative_path_rewrite" {
+    let text = "![a](img/pic.png) [b](sub/../doc.md) [c](https://x/y) [d](#anchor) [e](/abs/path) [f](mailto:a@b) [g](data:image/png;base64,xx) [not](with space)"
+    let out = rewrite_relative_to_absolute(text, "/home/u/notes")
+    assert out.contains("![a](/home/u/notes/img/pic.png)")
+    assert out.contains("[b](/home/u/notes/doc.md)")
+    assert out.contains("[c](https://x/y)")
+    assert out.contains("[d](#anchor)")
+    assert out.contains("[e](/abs/path)")
+    assert out.contains("[f](mailto:a@b)")
+    assert out.contains("[g](data:image/png;base64,xx)")
+    assert out.contains("[not](with space)")
+    assert rewrite_relative_to_absolute(text, "") == text
+}
+
+test "export_tex_guidance" {
+    assert tex_install_command(false).contains("texlive")
+    assert tex_install_command(true).contains("flatpak")
+    assert tex_warning_text(false).contains("TeX")
+    assert tex_warning_text(true).contains("sandbox")
+}
+
+test "export_html_roundtrip" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("griffel-export-")?
+        defer td.close_quiet()
+        let out = std.path.join(td.path(), "out.html")
+        match export_to_file("# Export Test\n\nSome **bold** text.", 10u64, out, ExportOptions {}, false) {
+            .Ok(msg) => assert msg.contains("HTML"),
+            .Err(_) => assert false,
+        }
+        match read_file_text(out) {
+            .Ok(html) => {
+                assert html.contains("<!doctype html>")
+                assert html.contains("Export Test")
+                assert html.contains("<strong>bold</strong>")
+            }
+            .Err(_) => assert false
+        }
+        let frag = html_fragment("Hello **world**")
+        assert frag.contains("Hello")
+        assert frag.contains("<strong>world</strong>")
+        assert !frag.contains("<!doctype")
+    }
+}

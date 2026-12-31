@@ -1,0 +1,775 @@
+ /// Persistent user preferences (`docs/05-file-formats-and-persistence.md` §2).
+///
+/// The reference app stores these in GSettings with a compiled schema. The
+/// Blood beta keeps the same keys and semantics but uses a small line-based
+/// `key=value` file under the user's config directory
+/// (`$XDG_CONFIG_HOME/griffel/settings.conf`, falling back to
+/// `~/.config/griffel/settings.conf`), so no schema compilation or dconf
+/// dependency is required. Unknown keys and malformed lines are ignored;
+/// missing keys keep their documented defaults.
+namespace griffel
+
+@derive(Eq, Show)
+pub struct Prefs {
+    pub width: u64 = 1000u64
+    pub height: u64 = 600u64
+    pub maximized: bool = false
+    pub fullscreen: bool = false
+    pub scheme: str = "system"
+    pub spellcheck: bool = true
+    pub sync_scroll: bool = true
+    pub input_format: str = "markdown"
+    pub security: str = "ask"
+    pub preview_mode: str = "full-width"
+    pub preview_active: bool = false
+    pub bigger_text: bool = false
+    pub chars_per_line: u64 = 66u64
+    pub autohide_headerbar: bool = true
+    pub default_statistic: str = "words"
+    pub toolbar_visible: bool = false
+    pub hemingway_mode: bool = false
+    pub code_mode: bool = false
+    pub recovery_in_preferences: bool = false
+    pub hemingway_toast_count: u64 = 0u64
+    pub autosave_period: u64 = 5u64
+}
+
+pub fn default_prefs() -> Prefs {
+    Prefs {
+        width: 1000u64,
+        height: 600u64,
+        maximized: false,
+        fullscreen: false,
+        scheme: "system",
+        spellcheck: true,
+        sync_scroll: true,
+        input_format: "markdown",
+        security: "ask",
+        preview_mode: "full-width",
+        preview_active: false,
+        bigger_text: false,
+        chars_per_line: 66u64,
+        autohide_headerbar: true,
+        default_statistic: "words",
+        toolbar_visible: false,
+        hemingway_mode: false,
+        code_mode: false,
+        recovery_in_preferences: false,
+        hemingway_toast_count: 0u64,
+        autosave_period: 5u64,
+    }
+}
+
+pub const STATISTIC_COUNT: u64 = 6u64
+
+pub fn statistic_id_at(index: u64) -> str {
+    if index == 1u64 { "words" }
+    else if index == 2u64 { "tokens" }
+    else if index == 3u64 { "sentences" }
+    else if index == 4u64 { "paragraphs" }
+    else if index == 5u64 { "read_time" }
+    else { "characters" }
+}
+
+pub fn statistic_index(id: str) -> u64 {
+    let i = 0u64
+    while i < STATISTIC_COUNT {
+        if statistic_id_at(i) == id { return i }
+        i += 1u64
+    }
+    1u64
+}
+
+pub fn statistic_label_at(index: u64) -> str {
+    let id = statistic_id_at(index)
+    if id == "words" { "Words" }
+    else if id == "tokens" { "Tokens" }
+    else if id == "sentences" { "Sentences" }
+    else if id == "paragraphs" { "Paragraphs" }
+    else if id == "read_time" { "Read Time" }
+    else { "Characters" }
+}
+
+pub fn is_statistic_id(id: str) -> bool {
+    id == "characters" || id == "words" || id == "tokens"
+        || id == "sentences" || id == "paragraphs" || id == "read_time"
+}
+
+/// Pure auto-hide predicate (`03-behavior/13-autohide.md` §1): the
+/// preference is on, the window is wide, no search bar/banner is visible and
+/// the bars are not already hidden.
+pub fn autohide_should_hide(pref_on: bool, wide: bool, blocked: bool, already_hidden: bool) -> bool {
+    pref_on && wide && !blocked && !already_hidden
+}
+
+/// Narrow layout (`02-ui-layout.md` §1): below 500 px the headerbar is
+/// compact, preview is forced full-width and auto-hide is disabled.
+pub const NARROW_LAYOUT_WIDTH: i64 = 500i64
+/// Below this width the bottom bar switches to the compact toolbar variant
+/// and the abbreviated statistics label (`02-ui-layout.md` §1/§5).
+pub const COMPACT_BOTTOM_WIDTH: i64 = 420i64
+
+pub fn is_narrow_layout(width: i64) -> bool {
+    width < NARROW_LAYOUT_WIDTH
+}
+
+pub fn is_compact_bottom_width(width: i64) -> bool {
+    width < COMPACT_BOTTOM_WIDTH
+}
+
+/// Clamp restored geometry to something the window manager can show.
+pub fn clamp_dimensions(width: u64, height: u64) -> (u64, u64) {
+    let w = if width < 360u64 { 360u64 } else { width }
+    let h = if height < 240u64 { 240u64 } else { height }
+    (w, h)
+}
+
+pub fn config_base_from(xdg: Option<str>, home: Option<str>) -> str {
+    match xdg {
+        .Some(v) => {
+            if v.is_empty() { home_config_base(home) } else { v.clone() }
+        }
+        .None => home_config_base(home),
+    }
+}
+
+fn home_config_base(home: Option<str>) -> str {
+    match home {
+        .Some(h) => {
+            if h.is_empty() { "/tmp/griffel-config" }
+            else { std.path.join(h, ".config") }
+        }
+        .None => "/tmp/griffel-config",
+    }
+}
+
+pub fn prefs_path_in(base: str) -> str {
+    std.path.join(std.path.join(base, "griffel"), "settings.conf")
+}
+
+pub fn prefs_path_host() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME")
+    let home = std.sys.Env.var("HOME")
+    prefs_path_in(config_base_from(xdg, home))
+}
+
+fn parse_bool_value(v: str, fallback: bool) -> bool {
+    let t = v.trim()
+    if t == "true" || t == "1" || t == "yes" || t == "on" { true }
+    else if t == "false" || t == "0" || t == "no" || t == "off" { false }
+    else { fallback }
+}
+
+fn parse_u64_value(v: str, fallback: u64) -> u64 {
+    try { std.num.parse_u64(v.trim().clone())? } catch {
+        std.Malformed { .. } => fallback
+        std.Overflow { .. } => fallback
+    }
+}
+
+fn apply_pref_key(mut p: Prefs, key: str, value: str) {
+    if key == "window-width" {
+        p.width = parse_u64_value(value, p.width)
+    } else if key == "window-height" {
+        p.height = parse_u64_value(value, p.height)
+    } else if key == "window-maximized" {
+        p.maximized = parse_bool_value(value, p.maximized)
+    } else if key == "window-fullscreen" {
+        p.fullscreen = parse_bool_value(value, p.fullscreen)
+    } else if key == "color-scheme" {
+        let s = value.trim()
+        if is_scheme_id(s) { p.scheme = s.clone() }
+    } else if key == "spellcheck" {
+        p.spellcheck = parse_bool_value(value, p.spellcheck)
+    } else if key == "sync-scroll" {
+        p.sync_scroll = parse_bool_value(value, p.sync_scroll)
+    } else if key == "input-format" {
+        let f = value.trim()
+        if format_index(f) < FORMAT_COUNT { p.input_format = f.clone() }
+    } else if key == "preview-security" {
+        let s = value.trim()
+        if s == "ask" || s == "always-restricted" || s == "always-unrestricted" {
+            p.security = s.clone()
+        }
+    } else if key == "preview-mode" {
+        let m = value.trim()
+        if m == "full-width" || m == "half-width" || m == "half-height" || m == "windowed" {
+            p.preview_mode = m.clone()
+        }
+    } else if key == "preview-active" {
+        p.preview_active = parse_bool_value(value, p.preview_active)
+    } else if key == "bigger-text" {
+        p.bigger_text = parse_bool_value(value, p.bigger_text)
+    } else if key == "characters-per-line" {
+        let n = parse_u64_value(value, p.chars_per_line)
+        p.chars_per_line = if n < 40u64 { 40u64 } else if n > 120u64 { 120u64 } else { n }
+    } else if key == "autohide-headerbar" {
+        p.autohide_headerbar = parse_bool_value(value, p.autohide_headerbar)
+    } else if key == "default-statistic" {
+        let s = value.trim()
+        if is_statistic_id(s) { p.default_statistic = s.clone() }
+    } else if key == "toolbar-visible" {
+        p.toolbar_visible = parse_bool_value(value, p.toolbar_visible)
+    } else if key == "hemingway-mode" {
+        p.hemingway_mode = parse_bool_value(value, p.hemingway_mode)
+    } else if key == "code-mode" {
+        p.code_mode = parse_bool_value(value, p.code_mode)
+    } else if key == "recovery-in-preferences" {
+        p.recovery_in_preferences = parse_bool_value(value, p.recovery_in_preferences)
+    } else if key == "hemingway-toast-count" {
+        let n = parse_u64_value(value, p.hemingway_toast_count)
+        p.hemingway_toast_count = if n > 3u64 { 3u64 } else { n }
+    } else if key == "autosave-period" {
+        let n = parse_u64_value(value, p.autosave_period)
+        p.autosave_period = if n < 1u64 { 1u64 } else if n > 3600u64 { 3600u64 } else { n }
+    }
+}
+
+/// Parse the settings file format. Starts from defaults so partial files
+/// upgrade cleanly when new keys are added.
+pub fn parse_prefs(text: str) -> Prefs {
+    let p = default_prefs()
+    for raw_line in text.split("\n") {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let eq = line.find("=") ?? continue
+        let key = line[0u64..eq].trim().clone()
+        let value = line[eq + 1u64..line.len()].trim().clone()
+        if key.is_empty() { continue }
+        apply_pref_key(mut p, key, value)
+    }
+    let (w, h) = clamp_dimensions(p.width, p.height)
+    p.width = w
+    p.height = h
+    p
+}
+
+pub fn serialize_prefs(p: Prefs) -> str {
+    let out = ""
+    out.push("# Griffel Blood preferences (key=value)\n")
+    out.push("window-width=${p.width}\n")
+    out.push("window-height=${p.height}\n")
+    out.push("window-maximized=${p.maximized}\n")
+    out.push("window-fullscreen=${p.fullscreen}\n")
+    out.push("color-scheme=${p.scheme}\n")
+    out.push("spellcheck=${p.spellcheck}\n")
+    out.push("sync-scroll=${p.sync_scroll}\n")
+    out.push("input-format=${p.input_format}\n")
+    out.push("preview-security=${p.security}\n")
+    out.push("preview-mode=${p.preview_mode}\n")
+    out.push("preview-active=${p.preview_active}\n")
+    out.push("bigger-text=${p.bigger_text}\n")
+    out.push("characters-per-line=${p.chars_per_line}\n")
+    out.push("autohide-headerbar=${p.autohide_headerbar}\n")
+    out.push("default-statistic=${p.default_statistic}\n")
+    out.push("toolbar-visible=${p.toolbar_visible}\n")
+    out.push("hemingway-mode=${p.hemingway_mode}\n")
+    out.push("code-mode=${p.code_mode}\n")
+    out.push("recovery-in-preferences=${p.recovery_in_preferences}\n")
+    out.push("hemingway-toast-count=${p.hemingway_toast_count}\n")
+    out.push("autosave-period=${p.autosave_period}\n")
+    out
+}
+
+pub fn load_prefs_host() -> Prefs needs { std.sys.Fs, std.sys.Env } {
+    let path = prefs_path_host()
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { return default_prefs() }
+        std.Malformed { .. } => { return default_prefs() }
+    }
+    parse_prefs(text)
+}
+
+pub fn save_prefs_host(p: Prefs) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let path = prefs_path_host()
+    let dir = std.path.parent(path.clone()) ?? ""
+    if dir.is_empty() { return false }
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let body = serialize_prefs(p)
+    let bytes = std.bytes.of_str(body)
+    try {
+        std.sys.Fs.write_atomic(path, bytes.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Diagnostic text shown in the About window's problem-details expander:
+/// app version plus the current persisted settings (`12-windows.md` §5).
+pub fn debug_info_text(p: Prefs, version: str) -> str {
+    let out = "Griffel ${version}\n"
+    out.push("Window: ${p.width}x${p.height} (maximized=${p.maximized}, fullscreen=${p.fullscreen})\n")
+    out.push("Color scheme: ${p.scheme}\n")
+    out.push("Spell checking: ${p.spellcheck}\n")
+    out.push("Synchronize scroll: ${p.sync_scroll}\n")
+    out.push("Input format: ${p.input_format}\n")
+    out.push("Preview mode: ${p.preview_mode}\n")
+    out.push("Preview active: ${p.preview_active}\n")
+    out.push("Preview security: ${p.security}\n")
+    out.push("Large text: ${p.bigger_text}\n")
+    out.push("Characters per line: ${p.chars_per_line}\n")
+    out.push("Auto-hide bars: ${p.autohide_headerbar}\n")
+    out.push("Default statistic: ${p.default_statistic}\n")
+    out.push("Hemingway mode: ${p.hemingway_mode}\n")
+    out.push("Hemingway toast count: ${p.hemingway_toast_count}\n")
+    out.push("Autosave period: ${p.autosave_period}s\n")
+    out
+}
+
+// ---- Color schemes --------------------------------------------------------
+
+pub const SCHEME_SYSTEM: u64 = 0u64
+pub const SCHEME_LIGHT: u64 = 1u64
+pub const SCHEME_SEPIA: u64 = 2u64
+pub const SCHEME_DARK: u64 = 3u64
+pub const SCHEME_COUNT: u64 = 4u64
+
+pub fn is_scheme_id(s: str) -> bool {
+    s == "system" || s == "light" || s == "sepia" || s == "dark"
+}
+
+pub fn scheme_id_at(index: u64) -> str {
+    if index == 1u64 { "light" }
+    else if index == 2u64 { "sepia" }
+    else if index == 3u64 { "dark" }
+    else { "system" }
+}
+
+pub fn scheme_index(s: str) -> u64 {
+    if s == "light" { 1u64 }
+    else if s == "sepia" { 2u64 }
+    else if s == "dark" { 3u64 }
+    else { 0u64 }
+}
+
+pub fn scheme_label_at(index: u64) -> str {
+    if index == 1u64 { "Light" }
+    else if index == 2u64 { "Sepia" }
+    else if index == 3u64 { "Dark" }
+    else { "System" }
+}
+
+/// Resolve whether the preview/editor should use dark colors. Sepia and
+/// light are always light; dark is always dark; system follows the desktop.
+pub fn scheme_is_dark(scheme: str, system_dark: bool) -> bool {
+    if scheme == "dark" { true }
+    else if scheme == "system" { system_dark }
+    else { false }
+}
+
+// ---- Input flavors --------------------------------------------------------
+
+pub const FORMAT_COUNT: u64 = 5u64
+
+pub fn format_id_at(index: u64) -> str {
+    if index == 1u64 { "commonmark" }
+    else if index == 2u64 { "gfm" }
+    else if index == 3u64 { "markdown_mmd" }
+    else if index == 4u64 { "markdown_strict" }
+    else { "markdown" }
+}
+
+pub fn format_label_at(index: u64) -> str {
+    if index == 1u64 { "CommonMark" }
+    else if index == 2u64 { "GitHub-Flavored Markdown" }
+    else if index == 3u64 { "MultiMarkdown" }
+    else if index == 4u64 { "Original Markdown (strict)" }
+    else { "Pandoc's Markdown" }
+}
+
+pub fn format_docs_at(index: u64) -> str {
+    if index == 1u64 { "https://commonmark.org/" }
+    else if index == 2u64 { "https://github.github.com/gfm/" }
+    else if index == 3u64 { "https://fletcher.github.io/MultiMarkdown-6/" }
+    else if index == 4u64 { "https://daringfireball.net/projects/markdown/syntax" }
+    else { "https://pandoc.org/MANUAL.html#pandocs-markdown" }
+}
+
+pub fn format_index(id: str) -> u64 {
+    let i = 0u64
+    while i < FORMAT_COUNT {
+        if format_id_at(i) == id { return i }
+        i += 1u64
+    }
+    0u64
+}
+
+// ---- Security policy options ----------------------------------------------
+
+pub const SECURITY_COUNT: u64 = 3u64
+
+pub fn security_id_at(index: u64) -> str {
+    if index == 1u64 { "always-restricted" }
+    else if index == 2u64 { "always-unrestricted" }
+    else { "ask" }
+}
+
+pub fn security_label_at(index: u64) -> str {
+    if index == 1u64 { "Always use restricted" }
+    else if index == 2u64 { "Always use unrestricted" }
+    else { "Always ask" }
+}
+
+pub fn security_index(id: str) -> u64 {
+    if id == "always-restricted" { 1u64 }
+    else if id == "always-unrestricted" { 2u64 }
+    else { 0u64 }
+}
+
+// ---- Tests ----------------------------------------------------------------
+
+test "prefs_defaults_and_clamp" {
+    let d = default_prefs()
+    assert d.width == 1000u64
+    assert d.height == 600u64
+    assert d.chars_per_line == 66u64
+    assert d.scheme == "system"
+    assert d.height == 600u64
+    assert d.preview_mode == "full-width"
+    assert d.spellcheck
+    assert d.sync_scroll
+    assert d.autohide_headerbar
+    assert d.default_statistic == "words"
+    let text = "autohide-headerbar=off\ndefault-statistic=tokens\ndefault-statistic=bogus\n"
+    let parsed = parse_prefs(text)
+    assert !parsed.autohide_headerbar
+    assert parsed.default_statistic == "tokens"
+    assert statistic_index("paragraphs") == 4u64
+    assert statistic_index("bogus") == 1u64
+    assert statistic_id_at(5u64) == "read_time"
+    assert statistic_label_at(5u64) == "Read Time"
+    assert autohide_should_hide(true, true, false, false)
+    assert !autohide_should_hide(false, true, false, false)
+    assert !autohide_should_hide(true, false, false, false)
+    assert !autohide_should_hide(true, true, true, false)
+    assert !autohide_should_hide(true, true, false, true)
+    let (w, h) = clamp_dimensions(100u64, 50u64)
+    assert w == 360u64
+    assert h == 240u64
+    let (w2, h2) = clamp_dimensions(1400u64, 900u64)
+    assert w2 == 1400u64
+    assert h2 == 900u64
+}
+
+test "prefs_parse_roundtrip" {
+    let p = default_prefs()
+    p.width = 1280u64
+    p.height = 800u64
+    p.maximized = true
+    p.scheme = "sepia"
+    p.spellcheck = false
+    p.sync_scroll = false
+    p.input_format = "gfm"
+    p.security = "always-restricted"
+    p.preview_mode = "windowed"
+    p.preview_active = true
+    p.bigger_text = true
+    p.chars_per_line = 72u64
+    p.autohide_headerbar = false
+    p.default_statistic = "read_time"
+    p.toolbar_visible = true
+    p.hemingway_mode = true
+    p.code_mode = true
+    p.recovery_in_preferences = true
+    p.hemingway_toast_count = 2u64
+    p.autosave_period = 12u64
+    let text = serialize_prefs(p)
+    let back = parse_prefs(text)
+    assert back == p
+}
+
+test "prefs_parse_partial_and_bad_values" {
+    let text = "# comment\ncolor-scheme=dark\nwindow-width=42\nspellcheck=maybe\ncharacters-per-line=999\nunknown-key=x\n"
+    let p = parse_prefs(text)
+    assert p.scheme == "dark"
+    // Below the minimum window width it clamps to 360.
+    assert p.width == 360u64
+    // Unparseable bool keeps the default (true).
+    assert p.spellcheck
+    // Character column is clamped to the supported 40..120 range.
+    assert p.chars_per_line == 120u64
+    // Missing keys keep defaults.
+    assert p.height == 600u64
+    assert p.security == "ask"
+    assert p.preview_mode == "full-width"
+    assert !p.toolbar_visible
+    assert !p.hemingway_mode
+    assert !p.code_mode
+    assert !p.recovery_in_preferences
+    assert p.hemingway_toast_count == 0u64
+    assert p.autosave_period == 5u64
+    assert !is_narrow_layout(500i64)
+    assert is_narrow_layout(499i64)
+    assert !is_compact_bottom_width(420i64)
+    assert is_compact_bottom_width(419i64)
+}
+
+test "prefs_config_paths" {
+    assert config_base_from(.Some("/xdg"), .Some("/home/u")) == "/xdg"
+    assert config_base_from(.None, .Some("/home/u")) == "/home/u/.config"
+    assert config_base_from(.Some(""), .Some("/home/u")) == "/home/u/.config"
+    assert prefs_path_in("/cfg") == "/cfg/griffel/settings.conf"
+}
+
+test "prefs_scheme_and_format_tables" {
+    assert scheme_index("sepia") == 2u64
+    assert scheme_index("bogus") == 0u64
+    assert scheme_id_at(3u64) == "dark"
+    assert scheme_label_at(2u64) == "Sepia"
+    assert !scheme_is_dark("light", true)
+    assert !scheme_is_dark("sepia", true)
+    assert scheme_is_dark("dark", false)
+    assert scheme_is_dark("system", true)
+    assert !scheme_is_dark("system", false)
+    assert format_index("gfm") == 2u64
+    assert format_id_at(format_index("markdown_mmd")) == "markdown_mmd"
+    assert format_label_at(0u64).contains("Pandoc")
+    assert format_docs_at(2u64).contains("github.github.com")
+    assert security_index("always-unrestricted") == 2u64
+    assert security_id_at(1u64) == "always-restricted"
+    assert security_label_at(0u64) == "Always ask"
+}
+
+test "prefs_hemingway_and_autosave_keys" {
+    let text = "hemingway-mode=on\nhemingway-toast-count=9\nautosave-period=0\n"
+    let p = parse_prefs(text)
+    assert p.hemingway_mode
+    assert p.hemingway_toast_count == 3u64
+    assert p.autosave_period == 1u64
+    let back = parse_prefs(serialize_prefs(p))
+    assert back.hemingway_mode
+    assert back.hemingway_toast_count == 3u64
+    assert back.autosave_period == 1u64
+    let big = parse_prefs("autosave-period=99999\nhemingway-toast-count=0\n")
+    assert big.autosave_period == 3600u64
+    assert big.hemingway_toast_count == 0u64
+}
+
+test "prefs_debug_info" {
+    let p = default_prefs()
+    p.scheme = "sepia"
+    p.hemingway_mode = true
+    let info = debug_info_text(p, "0.1.0")
+    assert info.contains("Griffel 0.1.0")
+    assert info.contains("Color scheme: sepia")
+    assert info.contains("Hemingway mode: true")
+    assert info.contains("Autosave period: 5s")
+}
+
+test "prefs_host_roundtrip" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("griffel-prefs-")?
+        defer td.close_quiet()
+        // Point the config base at the temp dir through the pure path helper
+        // by writing to the computed location directly.
+        let path = prefs_path_in(td.path())
+        let _ = std.sys.Fs.make_dir_all(std.path.join(td.path(), "griffel"))?
+        let p = default_prefs()
+        p.scheme = "dark"
+        p.width = 1111u64
+        let body = serialize_prefs(p)
+        assert write_file_text(path, body)
+        let raw = match read_file_text(path) {
+            .Ok(t) => t
+            .Err(_) => ""
+        }
+        let loaded = parse_prefs(raw)
+        assert loaded.scheme == "dark"
+        assert loaded.width == 1111u64
+    }
+}
+
+ /// Tiny key=value preferences store for the Blood port.
+ ///
+ /// The reference app persists most settings through GSettings, but the
+ /// Blood package ships no compiled schema, so a small config file under the
+ /// XDG config directory keeps the few port-specific preferences (currently
+ /// the recovery-review switch) testable and dependency-free.
+ namespace griffel
+
+ const PREFS_FILE_NAME: str = "settings.conf"
+ const PREFS_DIR_NAME: str = "griffel-blood"
+ const KEY_RECOVERY_REVIEW: str = "recovery_in_preferences"
+
+ pub fn recovery_prefs_path_in(config_home: Option<str>, home: Option<str>) -> str {
+     let base = match config_home {
+         .Some(v) => {
+             if v.is_empty() {
+                 match home {
+                     .Some(h) => {
+                         if h.is_empty() { "/tmp/griffel-config" }
+                         else { std.path.join(h, ".config") }
+                     }
+                     .None => "/tmp/griffel-config",
+                 }
+             } else { v.clone() }
+         }
+         .None => match home {
+             .Some(h) => {
+                 if h.is_empty() { "/tmp/griffel-config" }
+                 else { std.path.join(h, ".config") }
+             }
+             .None => "/tmp/griffel-config",
+         },
+     }
+     std.path.join(std.path.join(base, PREFS_DIR_NAME), PREFS_FILE_NAME)
+ }
+
+ /// Read one `key=value` line; "" when the key is absent. Lines starting with
+ /// `#` and malformed lines are ignored.
+ pub fn parse_pref(text: str, key: str) -> str {
+     let needle = "${key}="
+     for raw in text.split("\n") {
+         let line = raw.trim()
+         if line.starts_with("#") || !line.starts_with(needle) { continue }
+         let value = line[needle.len()..line.len()].trim()
+         return value.clone()
+     }
+     ""
+ }
+
+ /// Return `text` with `key=value` replaced (first matching line) or appended.
+ pub fn render_pref(text: str, key: str, value: str) -> str {
+     let needle = "${key}="
+     let replacement = "${key}=${value}"
+     let lines = text.split("\n")
+     let out: Vec<str> = []
+     let replaced = false
+     for raw in lines {
+         let line = raw.trim()
+         if !replaced && line.starts_with(needle) {
+             out.push(replacement.clone())
+             replaced = true
+         } else {
+             out.push(raw.clone())
+         }
+     }
+     if !replaced {
+         // Avoid stacking blank lines before the first setting.
+         if out.len() == 1u64 && out[0u64].trim().is_empty() {
+             out.clear()
+         }
+         out.push(replacement)
+     }
+     std.text.join(out, "\n")
+ }
+
+ fn pref_is_true(value: str) -> bool {
+     value == "1" || value == "true" || value == "yes" || value == "on"
+ }
+
+ pub fn recovery_review_from_text(text: str) -> bool {
+     pref_is_true(parse_pref(text, KEY_RECOVERY_REVIEW))
+ }
+
+ pub fn recovery_prefs_path_host() -> str needs { std.sys.Env } {
+     recovery_prefs_path_in(std.sys.Env.var("XDG_CONFIG_HOME"), std.sys.Env.var("HOME"))
+ }
+
+ pub fn read_pref_host(key: str) -> str needs { std.sys.Env, std.sys.Fs } {
+     let path = recovery_prefs_path_host()
+     let text = try { std.sys.Fs.read_text(path)? } catch {
+         std.sys.IoError { .. } => ""
+         std.Malformed { .. } => ""
+     }
+     parse_pref(text, key)
+ }
+
+ fn prefs_dir_host() -> str needs { std.sys.Env } {
+     let p = recovery_prefs_path_host()
+     let slash = p.rfind("/") ?? return p
+     if slash == 0u64 { "/" } else { p[0u64..slash].clone() }
+ }
+
+ pub fn write_pref_host(key: str, value: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+     let path = recovery_prefs_path_host()
+     let existing = try { std.sys.Fs.read_text(path.clone())? } catch {
+         std.sys.IoError { .. } => ""
+         std.Malformed { .. } => ""
+     }
+     let rendered = render_pref(existing, key, value)
+     let dir = prefs_dir_host()
+     let _ = try {
+         std.sys.Fs.make_dir_all(dir)?
+         true
+     } catch {
+         std.sys.IoError { .. } => false
+     }
+     let bytes = std.bytes.of_str(rendered)
+     try {
+         std.sys.Fs.write_atomic(path, bytes.view_of())?
+         true
+     } catch {
+         std.sys.IoError { .. } => false
+     }
+ }
+
+ pub fn recovery_review_enabled_host() -> bool needs { std.sys.Env, std.sys.Fs } {
+     // `read_pref_host` already extracts the value for the key; do not parse
+     // the returned value as a full key=value document again.
+     pref_is_true(read_pref_host(KEY_RECOVERY_REVIEW))
+ }
+
+ pub fn set_recovery_review_enabled_host(on: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
+     write_pref_host(KEY_RECOVERY_REVIEW, if on { "1" } else { "0" })
+ }
+
+ // ---- Tests ---------------------------------------------------------------
+
+ test "prefs_path_and_parse" {
+     assert recovery_prefs_path_in(.Some("/cfg"), .Some("/home/u")) == "/cfg/griffel-blood/settings.conf"
+     assert recovery_prefs_path_in(.None, .Some("/home/u")) == "/home/u/.config/griffel-blood/settings.conf"
+     assert recovery_prefs_path_in(.Some(""), .Some("/home/u")) == "/home/u/.config/griffel-blood/settings.conf"
+     let text = "# comment\nrecovery_in_preferences=1\nother=x\n"
+     assert parse_pref(text, "recovery_in_preferences") == "1"
+     assert parse_pref(text, "other") == "x"
+     assert parse_pref(text, "missing") == ""
+     assert recovery_review_from_text(text)
+     assert !recovery_review_from_text("recovery_in_preferences=0\n")
+     assert !recovery_review_from_text("")
+ }
+
+ test "recovery_review_value_composition" {
+     // read_pref_host returns the bare value; the host predicate must accept
+     // that value directly rather than parsing it as another key=value doc.
+     let value = parse_pref("recovery_in_preferences=1\n", KEY_RECOVERY_REVIEW)
+     assert value == "1"
+     assert pref_is_true(value)
+     assert !pref_is_true(parse_pref("recovery_in_preferences=0\n", KEY_RECOVERY_REVIEW))
+     assert !pref_is_true(parse_pref("", KEY_RECOVERY_REVIEW))
+ }
+
+ test "render_pref_replaces_and_appends" {
+     let updated = render_pref("a=1\nrecovery_in_preferences=0\nb=2\n", "recovery_in_preferences", "1")
+     assert parse_pref(updated, "recovery_in_preferences") == "1"
+     assert parse_pref(updated, "a") == "1"
+     assert parse_pref(updated, "b") == "2"
+     let appended = render_pref("a=1\n", "recovery_in_preferences", "1")
+     assert parse_pref(appended, "recovery_in_preferences") == "1"
+     assert parse_pref(appended, "a") == "1"
+     let from_empty = render_pref("", "recovery_in_preferences", "1")
+     assert parse_pref(from_empty, "recovery_in_preferences") == "1"
+ }
+
+ test "recovery_prefs_host_roundtrip" {
+     provide { std.sys.Host } {
+         let td = std.r#test.TempDir.with_prefix("griffel-prefs-")?
+         defer td.close_quiet()
+         // Point XDG_CONFIG_HOME at the temp dir through the pure path helper by
+         // exercising render/parse on a file written via Fs directly.
+         let path = std.path.join(td.path(), "settings.conf")
+         std.sys.Fs.write_atomic(path, std.bytes.of_str("recovery_in_preferences=0\n").view_of())?
+         let text = std.sys.Fs.read_text(path)?
+         assert !recovery_review_from_text(text)
+         let rendered = render_pref(text, KEY_RECOVERY_REVIEW, "1")
+         std.sys.Fs.write_atomic(path, std.bytes.of_str(rendered).view_of())?
+         let again = std.sys.Fs.read_text(path)?
+         assert recovery_review_from_text(again)
+     }
+ }
