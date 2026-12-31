@@ -31,6 +31,7 @@ pub struct Prefs {
     pub code_mode: bool = false
     pub recovery_in_preferences: bool = false
     pub hemingway_toast_count: u64 = 0u64
+    pub autosave_period: u64 = 5u64
 }
 
 pub fn default_prefs() -> Prefs {
@@ -55,6 +56,7 @@ pub fn default_prefs() -> Prefs {
         code_mode: false,
         recovery_in_preferences: false,
         hemingway_toast_count: 0u64,
+        autosave_period: 5u64,
     }
 }
 
@@ -215,7 +217,11 @@ fn apply_pref_key(mut p: Prefs, key: str, value: str) {
     } else if key == "recovery-in-preferences" {
         p.recovery_in_preferences = parse_bool_value(value, p.recovery_in_preferences)
     } else if key == "hemingway-toast-count" {
-        p.hemingway_toast_count = parse_u64_value(value, p.hemingway_toast_count)
+        let n = parse_u64_value(value, p.hemingway_toast_count)
+        p.hemingway_toast_count = if n > 3u64 { 3u64 } else { n }
+    } else if key == "autosave-period" {
+        let n = parse_u64_value(value, p.autosave_period)
+        p.autosave_period = if n < 1u64 { 1u64 } else if n > 3600u64 { 3600u64 } else { n }
     }
 }
 
@@ -261,6 +267,7 @@ pub fn serialize_prefs(p: Prefs) -> str {
     out.push("code-mode=${p.code_mode}\n")
     out.push("recovery-in-preferences=${p.recovery_in_preferences}\n")
     out.push("hemingway-toast-count=${p.hemingway_toast_count}\n")
+    out.push("autosave-period=${p.autosave_period}\n")
     out
 }
 
@@ -291,6 +298,28 @@ pub fn save_prefs_host(p: Prefs) -> bool needs { std.sys.Fs, std.sys.Env } {
     } catch {
         std.sys.IoError { .. } => false
     }
+}
+
+/// Diagnostic text shown in the About window's problem-details expander:
+/// app version plus the current persisted settings (`12-windows.md` §5).
+pub fn debug_info_text(p: Prefs, version: str) -> str {
+    let out = "Griffel ${version}\n"
+    out.push("Window: ${p.width}x${p.height} (maximized=${p.maximized}, fullscreen=${p.fullscreen})\n")
+    out.push("Color scheme: ${p.scheme}\n")
+    out.push("Spell checking: ${p.spellcheck}\n")
+    out.push("Synchronize scroll: ${p.sync_scroll}\n")
+    out.push("Input format: ${p.input_format}\n")
+    out.push("Preview mode: ${p.preview_mode}\n")
+    out.push("Preview active: ${p.preview_active}\n")
+    out.push("Preview security: ${p.security}\n")
+    out.push("Large text: ${p.bigger_text}\n")
+    out.push("Characters per line: ${p.chars_per_line}\n")
+    out.push("Auto-hide bars: ${p.autohide_headerbar}\n")
+    out.push("Default statistic: ${p.default_statistic}\n")
+    out.push("Hemingway mode: ${p.hemingway_mode}\n")
+    out.push("Hemingway toast count: ${p.hemingway_toast_count}\n")
+    out.push("Autosave period: ${p.autosave_period}s\n")
+    out
 }
 
 // ---- Color schemes --------------------------------------------------------
@@ -447,6 +476,7 @@ test "prefs_parse_roundtrip" {
     p.code_mode = true
     p.recovery_in_preferences = true
     p.hemingway_toast_count = 2u64
+    p.autosave_period = 12u64
     let text = serialize_prefs(p)
     let back = parse_prefs(text)
     assert back == p
@@ -471,6 +501,7 @@ test "prefs_parse_partial_and_bad_values" {
     assert !p.code_mode
     assert !p.recovery_in_preferences
     assert p.hemingway_toast_count == 0u64
+    assert p.autosave_period == 5u64
     assert !is_narrow_layout(500i64)
     assert is_narrow_layout(499i64)
     assert !is_compact_bottom_width(420i64)
@@ -501,6 +532,32 @@ test "prefs_scheme_and_format_tables" {
     assert security_index("always-unrestricted") == 2u64
     assert security_id_at(1u64) == "always-restricted"
     assert security_label_at(0u64) == "Always ask"
+}
+
+test "prefs_hemingway_and_autosave_keys" {
+    let text = "hemingway-mode=on\nhemingway-toast-count=9\nautosave-period=0\n"
+    let p = parse_prefs(text)
+    assert p.hemingway_mode
+    assert p.hemingway_toast_count == 3u64
+    assert p.autosave_period == 1u64
+    let back = parse_prefs(serialize_prefs(p))
+    assert back.hemingway_mode
+    assert back.hemingway_toast_count == 3u64
+    assert back.autosave_period == 1u64
+    let big = parse_prefs("autosave-period=99999\nhemingway-toast-count=0\n")
+    assert big.autosave_period == 3600u64
+    assert big.hemingway_toast_count == 0u64
+}
+
+test "prefs_debug_info" {
+    let p = default_prefs()
+    p.scheme = "sepia"
+    p.hemingway_mode = true
+    let info = debug_info_text(p, "0.1.0")
+    assert info.contains("Griffel 0.1.0")
+    assert info.contains("Color scheme: sepia")
+    assert info.contains("Hemingway mode: true")
+    assert info.contains("Autosave period: 5s")
 }
 
 test "prefs_host_roundtrip" {

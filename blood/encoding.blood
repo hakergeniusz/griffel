@@ -1,0 +1,363 @@
+/// Text decoding/encoding for document load and save
+/// (`docs/05-file-formats-and-persistence.md` §1).
+///
+/// Loading tries UTF-8 (stripping a UTF-8 BOM), then UTF-16 BOMs, then a
+/// Windows-1252/Latin-1 single-byte fallback; saving writes back in the
+/// original encoding and falls back to UTF-8 when a character cannot be
+/// represented. CRLF bytes are preserved verbatim (no newline conversion).
+/// Clean-room Blood port of the reference encoding rules (which use
+/// `encoding_rs`/`chardetng`).
+namespace griffel
+
+@derive(Eq, Show)
+pub struct DecodedText {
+    pub text: str = ""
+    pub encoding: str = "UTF-8"
+}
+
+fn enc_contains_nul(b: [u8]) -> bool {
+    let i = 0u64
+    while i < b.len {
+        if b[i] == 0u8 { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn enc_push_utf8(mut out: Vec<u8>, cp: u32) {
+    if cp <= 0x7Fu32 {
+        out.push(cp.to_u8())
+    } else if cp <= 0x7FFu32 {
+        out.push((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp <= 0xFFFFu32 {
+        out.push((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+/// Windows-1252 code points for bytes 0x80–0x9F (undefined entries map to
+/// the matching C1 control so every byte round-trips).
+fn enc_cp1252_byte_to_cp(b: u8) -> u32 {
+    match b {
+        0x80u8 => 0x20ACu32,
+        0x82u8 => 0x201Au32,
+        0x83u8 => 0x0192u32,
+        0x84u8 => 0x201Eu32,
+        0x85u8 => 0x2026u32,
+        0x86u8 => 0x2020u32,
+        0x87u8 => 0x2021u32,
+        0x88u8 => 0x02C6u32,
+        0x89u8 => 0x2030u32,
+        0x8Au8 => 0x0160u32,
+        0x8Bu8 => 0x2039u32,
+        0x8Cu8 => 0x0152u32,
+        0x8Eu8 => 0x017Du32,
+        0x91u8 => 0x2018u32,
+        0x92u8 => 0x2019u32,
+        0x93u8 => 0x201Cu32,
+        0x94u8 => 0x201Du32,
+        0x95u8 => 0x2022u32,
+        0x96u8 => 0x2013u32,
+        0x97u8 => 0x2014u32,
+        0x98u8 => 0x02DCu32,
+        0x99u8 => 0x2122u32,
+        0x9Au8 => 0x0161u32,
+        0x9Bu8 => 0x203Au32,
+        0x9Cu8 => 0x0153u32,
+        0x9Eu8 => 0x017Eu32,
+        0x9Fu8 => 0x0178u32,
+        _ => b.to_u32(),
+    }
+}
+
+fn enc_cp1252_byte_for(cp: u32) -> Option<u8> {
+    if cp <= 0x7Fu32 || (cp >= 0xA0u32 && cp <= 0xFFu32) {
+        return .Some(cp.to_u8())
+    }
+    if cp == 0x81u32 { return .Some(0x81u8) }
+    if cp == 0x20ACu32 { return .Some(0x80u8) }
+    if cp == 0x201Au32 { return .Some(0x82u8) }
+    if cp == 0x0192u32 { return .Some(0x83u8) }
+    if cp == 0x201Eu32 { return .Some(0x84u8) }
+    if cp == 0x2026u32 { return .Some(0x85u8) }
+    if cp == 0x2020u32 { return .Some(0x86u8) }
+    if cp == 0x2021u32 { return .Some(0x87u8) }
+    if cp == 0x02C6u32 { return .Some(0x88u8) }
+    if cp == 0x2030u32 { return .Some(0x89u8) }
+    if cp == 0x0160u32 { return .Some(0x8Au8) }
+    if cp == 0x2039u32 { return .Some(0x8Bu8) }
+    if cp == 0x0152u32 { return .Some(0x8Cu8) }
+    if cp == 0x8Du32 { return .Some(0x8Du8) }
+    if cp == 0x017Du32 { return .Some(0x8Eu8) }
+    if cp == 0x8Fu32 { return .Some(0x8Fu8) }
+    if cp == 0x90u32 { return .Some(0x90u8) }
+    if cp == 0x2018u32 { return .Some(0x91u8) }
+    if cp == 0x2019u32 { return .Some(0x92u8) }
+    if cp == 0x201Cu32 { return .Some(0x93u8) }
+    if cp == 0x201Du32 { return .Some(0x94u8) }
+    if cp == 0x2022u32 { return .Some(0x95u8) }
+    if cp == 0x2013u32 { return .Some(0x96u8) }
+    if cp == 0x2014u32 { return .Some(0x97u8) }
+    if cp == 0x02DCu32 { return .Some(0x98u8) }
+    if cp == 0x2122u32 { return .Some(0x99u8) }
+    if cp == 0x0161u32 { return .Some(0x9Au8) }
+    if cp == 0x203Au32 { return .Some(0x9Bu8) }
+    if cp == 0x0153u32 { return .Some(0x9Cu8) }
+    if cp == 0x9Du32 { return .Some(0x9Du8) }
+    if cp == 0x017Eu32 { return .Some(0x9Eu8) }
+    if cp == 0x0178u32 { return .Some(0x9Fu8) }
+    .None
+}
+
+fn enc_decode_utf16(b: [u8], little: bool) -> Result<DecodedText, str> {
+    let n = b.len
+    if n < 2u64 || n % 2u64 != 0u64 {
+        return .Err("File is not valid text in any detected encoding")
+    }
+    let out: Vec<u8> = []
+    let i = 2u64
+    while i < n {
+        let b0 = b[i]
+        let b1 = b[i + 1u64]
+        let u1: u32 = if little {
+            b0.to_u32() | (b1.to_u32() << 8u32)
+        } else {
+            (b0.to_u32() << 8u32) | b1.to_u32()
+        }
+        i += 2u64
+        let cp: u32 = if u1 >= 0xD800u32 && u1 <= 0xDBFFu32 {
+            if i >= n {
+                return .Err("File is not valid text in any detected encoding")
+            }
+            let c0 = b[i]
+            let c1 = b[i + 1u64]
+            let u2: u32 = if little {
+                c0.to_u32() | (c1.to_u32() << 8u32)
+            } else {
+                (c0.to_u32() << 8u32) | c1.to_u32()
+            }
+            if u2 < 0xDC00u32 || u2 > 0xDFFFu32 {
+                return .Err("File is not valid text in any detected encoding")
+            }
+            i += 2u64
+            0x10000u32 + ((u1 - 0xD800u32) << 10u32) + (u2 - 0xDC00u32)
+        } else if u1 >= 0xDC00u32 && u1 <= 0xDFFFu32 {
+            return .Err("File is not valid text in any detected encoding")
+        } else {
+            u1
+        }
+        enc_push_utf8(mut out, cp)
+    }
+    let text = std.text.from_utf8_slice(out.view_of()) ?? ""
+    .Ok(DecodedText {
+        text: text,
+        encoding: if little { "UTF-16LE" } else { "UTF-16BE" },
+    })
+}
+
+/// Decode raw file bytes into text plus the encoding label for saving.
+pub fn decode_bytes(b: [u8]) -> Result<DecodedText, str> {
+    let n = b.len
+    if n >= 2u64 && b[0u64] == 0xFFu8 && b[1u64] == 0xFEu8 {
+        return enc_decode_utf16(b, true)
+    }
+    if n >= 2u64 && b[0u64] == 0xFEu8 && b[1u64] == 0xFFu8 {
+        return enc_decode_utf16(b, false)
+    }
+    let start = if n >= 3u64 && b[0u64] == 0xEFu8 && b[1u64] == 0xBBu8 && b[2u64] == 0xBFu8 {
+        3u64
+    } else {
+        0u64
+    }
+    if enc_contains_nul(b[start..n]) {
+        return .Err("File is not valid text in any detected encoding")
+    }
+    let parsed: Result<str, str> = try {
+        .Ok(std.text.from_utf8_slice(b[start..n])?)
+    } catch {
+        std.Malformed { .. } => .Err("malformed")
+    }
+    match parsed {
+        .Ok(t) => .Ok(DecodedText { text: t, encoding: "UTF-8" }),
+        .Err(_) => {
+            if enc_contains_nul(b) {
+                return .Err("File is not valid text in any detected encoding")
+            }
+            let out: Vec<u8> = []
+            let i = 0u64
+            while i < n {
+                enc_push_utf8(mut out, enc_cp1252_byte_to_cp(b[i]))
+                i += 1u64
+            }
+            let text = std.text.from_utf8_slice(out.view_of()) ?? ""
+            .Ok(DecodedText { text: text, encoding: "windows-1252" })
+        }
+    }
+}
+
+fn enc_push_u16(mut out: Vec<u8>, v: u32, little: bool) {
+    let lo = (v & 0xFFu32).to_u8()
+    let hi = ((v >> 8u32) & 0xFFu32).to_u8()
+    if little {
+        out.push(lo)
+        out.push(hi)
+    } else {
+        out.push(hi)
+        out.push(lo)
+    }
+}
+
+fn enc_encode_utf16(text: str, little: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if little {
+        out.push(0xFFu8)
+        out.push(0xFEu8)
+    } else {
+        out.push(0xFEu8)
+        out.push(0xFFu8)
+    }
+    for ch: u32 in text.chars() {
+        if ch <= 0xFFFFu32 {
+            enc_push_u16(mut out, ch, little)
+        } else {
+            let v = ch - 0x10000u32
+            let hi = 0xD800u32 + (v >> 10u32)
+            let lo = 0xDC00u32 + (v & 0x3FFu32)
+            enc_push_u16(mut out, hi, little)
+            enc_push_u16(mut out, lo, little)
+        }
+    }
+    out
+}
+
+/// Encode `text` in the requested encoding. When a character cannot be
+/// represented the result falls back to UTF-8 and reports "UTF-8".
+pub fn encode_text(text: str, encoding: str) -> (Vec<u8>, str) {
+    if encoding == "UTF-16LE" {
+        return (enc_encode_utf16(text, true), "UTF-16LE")
+    }
+    if encoding == "UTF-16BE" {
+        return (enc_encode_utf16(text, false), "UTF-16BE")
+    }
+    if encoding == "windows-1252" {
+        let out: Vec<u8> = []
+        let ok = true
+        for ch: u32 in text.chars() {
+            match enc_cp1252_byte_for(ch) {
+                .Some(byte) => out.push(byte),
+                .None => {
+                    ok = false
+                    break
+                }
+            }
+        }
+        if ok { return (out, "windows-1252") }
+        return (std.bytes.of_str(text), "UTF-8")
+    }
+    (std.bytes.of_str(text), "UTF-8")
+}
+
+// ---- Tests ---------------------------------------------------------------
+
+test "encoding_utf8_roundtrip_and_bom" {
+    let text = "héllo — ünïcode ✓\nline2\r\nline3"
+    let (bytes, enc) = encode_text(text, "UTF-8")
+    assert enc == "UTF-8"
+    let d = match decode_bytes(bytes.view_of()) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; DecodedText {} }
+    }
+    assert d.text == text
+    assert d.encoding == "UTF-8"
+    let bom: Vec<u8> = [0xEFu8, 0xBBu8, 0xBFu8, 104u8]
+    let db = match decode_bytes(bom.view_of()) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; DecodedText {} }
+    }
+    assert db.text == "h"
+    assert db.encoding == "UTF-8"
+    let empty: Vec<u8> = []
+    match decode_bytes(empty.view_of()) {
+        .Ok(v) => { assert v.text == ""; assert v.encoding == "UTF-8" }
+        .Err(_) => assert false
+    }
+}
+
+test "encoding_cp1252_detected_and_preserved" {
+    let raw: Vec<u8> = [104u8, 0xE9u8, 108u8, 108u8, 111u8]
+    let d = match decode_bytes(raw.view_of()) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; DecodedText {} }
+    }
+    assert d.text == "héllo"
+    assert d.encoding == "windows-1252"
+    let (out, enc) = encode_text(d.text, d.encoding)
+    assert enc == "windows-1252"
+    assert out == raw
+    // Smart quotes and euro from the 0x80–0x9F range round-trip too.
+    let special: Vec<u8> = [0x80u8, 0x93u8, 0x94u8, 0x96u8]
+    let ds = match decode_bytes(special.view_of()) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; DecodedText {} }
+    }
+    assert ds.text == "€“”–"
+    let (back, _) = encode_text(ds.text, "windows-1252")
+    assert back == special
+    // Unrepresentable characters fall back to UTF-8.
+    let (fb, effective) = encode_text("snow ☃", "windows-1252")
+    assert effective == "UTF-8"
+    let df = match decode_bytes(fb.view_of()) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; DecodedText {} }
+    }
+    assert df.text == "snow ☃"
+}
+
+test "encoding_utf16_bom_roundtrip" {
+    let raw: Vec<u8> = [0xFFu8, 0xFEu8, 0x68u8, 0x00u8, 0xE9u8, 0x00u8]
+    let d = match decode_bytes(raw.view_of()) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; DecodedText {} }
+    }
+    assert d.text == "hé"
+    assert d.encoding == "UTF-16LE"
+    // Emoji surrogate pair round-trips through decode/encode.
+    let (enc_bytes, enc_name) = encode_text("a😀b", "UTF-16LE")
+    assert enc_name == "UTF-16LE"
+    let de = match decode_bytes(enc_bytes.view_of()) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; DecodedText {} }
+    }
+    assert de.text == "a😀b"
+    assert de.encoding == "UTF-16LE"
+    let (be_bytes, be_name) = encode_text("hé", "UTF-16BE")
+    assert be_name == "UTF-16BE"
+    let dbe = match decode_bytes(be_bytes.view_of()) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; DecodedText {} }
+    }
+    assert dbe.text == "hé"
+    assert dbe.encoding == "UTF-16BE"
+}
+
+test "encoding_invalid_rejected" {
+    let truncated: Vec<u8> = [0xFFu8, 0xFEu8, 0x00u8, 0xD8u8, 0x00u8]
+    let trunc_err = match decode_bytes(truncated.view_of()) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert trunc_err
+    let binary: Vec<u8> = [0x00u8, 0x01u8, 0x02u8]
+    let bin_err = match decode_bytes(binary.view_of()) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    assert bin_err
+}

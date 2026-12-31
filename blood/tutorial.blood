@@ -1,8 +1,9 @@
- /// Built-in tutorial document (`docs/03-behavior/12-windows.md` §3).
+/// Built-in tutorial document (`docs/03-behavior/12-windows.md` §3,
+/// `docs/03-behavior/15-tutorial.md`).
 ///
-/// The reference loads `resources/tutorial/tutorial.md` as an internal
-/// resource. The Blood build has no GResource step, so the same Markdown is
-/// embedded verbatim here. It opens as an unsaved document and is never
+/// The reference ships `resources/tutorial/tutorial.md` as an internal
+/// resource. The Blood build embeds the same Markdown text verbatim here; it
+/// opens as a new unsaved document (in an empty or new window) and is never
 /// added to recents.
 namespace griffel
 
@@ -10,17 +11,25 @@ pub fn tutorial_markdown() -> str {
     """
 # Welcome to Griffel
 
-Griffel is a distraction-free Markdown editor. This short guide walks you
-through the essentials. Feel free to edit anything here — this document
-starts unsaved, so nothing can go wrong.
+Griffel is a distraction-free Markdown editor. This short guide shows what
+you can do. Feel free to edit anything here — this document starts unsaved,
+so nothing can go wrong.
 
-## Writing
+## Writing and highlighting
 
 Just type. Your text lives in a centered column; the interface stays out of
 your way while you write and returns when you need it.
 
 **Bold**, *italic*, ~~strikethrough~~ and `inline code` are highlighted as
-you type them.
+you type them. Links like [Griffel on GitHub](https://github.com/hakergeniusz/griffel)
+show their label in the accent color, and images like
+![a sample image](image.png) are dimmed in the source.
+
+Fenced code blocks get their own tinted style:
+
+```python
+print("Hello from Griffel")
+```
 
 ## Structure
 
@@ -28,24 +37,39 @@ you type them.
 - Numbered lists increment their numbers.
 - Checklists reset their checkbox:
 
+1. First item
+2. Second item
+
 - [ ] Try pressing Enter here.
 
 Headings, block quotes and horizontal rules are styled in place:
 
 > Block quotes hang into the margin.
 
+| Column A | Column B |
+|----------|----------|
+| Cell 1   | Cell 2   |
+
 ---
+
+Math and footnotes are supported by the preview and export flavors too:
+$$E = mc^2$$ and a footnote reference[^1].
+
+[^1]: Footnotes render at the end of the preview.
 
 ## Preview
 
-Press **Ctrl+P** to toggle the live preview. You can arrange it beside,
-below, or instead of the editor, or in its own window.
+Press **Ctrl+P** to toggle the live preview. You can arrange it in four
+layouts: beside the editor (half-width), instead of the editor, below the
+editor (half-height), or in its own separate window. The layout switcher
+lives in the header bar and in the main menu.
 
-## Focus
+## Focus and Hemingway
 
 Two writing modes help you concentrate:
 
-- **Focus Mode** (Ctrl+D) dims everything but the sentence you are writing.
+- **Focus Mode** (Ctrl+D) dims everything outside the sentence you are
+  writing and centers the current line.
 - **Hemingway Mode** (Ctrl+T) blocks deletions so you keep moving forward.
 
 ## Help while writing
@@ -56,23 +80,28 @@ press **F7** to turn spell checking off. Right-clicking also offers a
 cursor: formulas, images, links, footnotes, or a dictionary definition of
 any word.
 
-Find and replace lives behind **Ctrl+F**. The button at the bottom right
-keeps count of characters, words, sentences, paragraphs, or reading time —
-pick your favorite in its menu.
+Find and replace lives behind **Ctrl+F** and **Ctrl+H**, with case-sensitive
+and regular-expression options. The button at the bottom right keeps count
+of characters, words, sentences, paragraphs, or reading time — pick your
+favorite in its menu.
 
 ## Making it yours
 
-The ☰ menu has a Preferences dialog (spell checking, input format, preview
-security), light/sepia/dark color schemes, a keyboard shortcuts overview,
-and an about dialog.
+The ☰ menu has a Preferences dialog (Ctrl+,) for spell checking, large text,
+input format, preview security, appearance, and auto-hide behavior. It also
+has light/sepia/dark color schemes, a keyboard shortcuts overview, and an
+about dialog. The **Open** button lists recently opened files and can open
+this tutorial again.
 
 ## Files and export
 
 Save with **Ctrl+S**. If the app ever crashes, your unsaved work is restored
-from automatic snapshots the next time it starts. Export to PDF, HTML, ODT
-and more from the menu next to the Save button.
+from automatic snapshots the next time it starts. The menu attached to the
+**Save** button has Save As, quick exports to PDF, HTML and ODT, the advanced
+export dialog with format options, and Copy HTML.
 
-Happy writing!
+Use the ☰ menu's Keyboard Shortcuts item to see every shortcut. Happy
+writing!
 """
 }
 
@@ -80,6 +109,28 @@ test "tutorial_embedded" {
     let t = tutorial_markdown()
     assert t.contains("Welcome to Griffel")
     assert t.contains("Ctrl+P")
+    assert t.contains("Ctrl+D")
+    assert t.contains("Ctrl+T")
+    assert t.contains("Ctrl+F")
+    assert t.contains("Ctrl+H")
+    assert t.contains("Ctrl+,")
     assert t.contains("Hemingway")
-    assert t.len() > 1500u64
+    assert t.contains("Focus Mode")
+    assert t.contains("recently opened files")
+    assert t.contains("Keyboard Shortcuts")
+    assert t.contains("Copy HTML")
+    // Live examples of the documented constructs.
+    assert t.contains("**Bold**")
+    assert t.contains("*italic*")
+    assert t.contains("~~strikethrough~~")
+    assert t.contains("`inline code`")
+    assert t.contains("```python")
+    assert t.contains("](https://github.com/hakergeniusz/griffel)")
+    assert t.contains("![a sample image]")
+    assert t.contains("> Block quotes")
+    assert t.contains("- [ ] ")
+    assert t.contains("| Column A |")
+    assert t.contains(r"$E = mc^2$")
+    assert t.contains("[^1]")
+    assert t.len() > 2200u64
 }
