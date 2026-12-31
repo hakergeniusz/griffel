@@ -50,37 +50,111 @@ WebKitGTK 6.0, optional runtime-loaded libspelling.
   keyboard focus on startup; headerbar gains New and Spell buttons; complete
   formatting toolbar with image and table picker.
 
+## UI/window/appearance parity pass (`feat/griffel-ui-parity`)
+
+Additive UI work; no editing/search/highlight/stats/export/recovery logic was
+changed. New pure modules: `prefs.blood` (persistent `key=value` settings under
+`$XDG_CONFIG_HOME/griffel/settings.conf`, same keys as the GSettings schema),
+`appearance.blood` (scheme palettes, editor/preview CSS, adaptive font steps
+and column math), `recents.blood` (markdown filtering, de-dup, search), and
+`tutorial.blood` (the bundled tutorial embedded verbatim).
+
+- **Preferences dialog** (Ctrl+, or main menu): live, persisted controls for
+  spell check, large text, preview scroll sync, preview-on-startup; appearance
+  scheme; preview security policy; and the five Markdown input flavors with a
+  per-flavor documentation help button. All changes apply immediately.
+- **Keyboard Shortcuts window**: a real `GtkShortcutsWindow` built from
+  GtkBuilder XML (General / Modes & View / Find / Markdown / Editing), matching
+  `docs/04-keyboard-shortcuts.md` for the shortcuts this build actually has.
+- **About dialog**: `AdwAboutWindow` with name, icon, version, comments,
+  website, issue tracker, developer/designer credits, MIT/X11 license and links.
+- **Recents popover** on the Open menu button: backed by `GtkRecentManager`
+  (entries registered on open/save; the app now sets its application name and
+  supplies complete `GtkRecentData` so the bookmark serializer does not hit a
+  NULL exec under `G_DEBUG=fatal-criticals`), filtered to Markdown, pruned of
+  missing files, case-insensitive name search, per-row remove, empty state,
+  plus Open Tutorial and Open File actions.
+- **Built-in tutorial**: embedded `resources/tutorial/tutorial.md`, opened as a
+  new unsaved document (never added to recents) from both the main menu and the
+  recents popover.
+- **Window geometry persistence**: width/height/maximized/fullscreen are
+  restored at startup and saved on a 1 s tick (only when changed) and on quit.
+- **Adaptive column**: Pango-measured monospace char width drives discrete font
+  steps (with the larger-text step set), centering a 66-character column with
+  equal left/right margins; recomputed when the editor width changes and on the
+  large-text toggle. Focus Mode now changes only vertical margins so the
+  centered column is preserved.
+- **Appearance**: System/Light/Sepia/Dark selector in the main menu and
+  Preferences; Adwaita color scheme, a single replaceable app stylesheet
+  (editor paper/ink/caret/selection, sepia chrome override, toolbar card),
+  live palette updates for every Markdown text tag, and scheme-aware preview
+  stylesheets. Choice persists and reloads the preview.
+- **Preview**: bidirectional proportional scroll sync (editor adjustment poll
+  to WebKit `scrollTo`; WebKit scroll reports a fraction through the document
+  title channel back to the editor adjustment), a context-menu filter removing
+  Reload/Back/Forward/Stop from both web views, a crossfade stack transition
+  and slide revealers, and a real security warning stack page in the windowed
+  preview with working Load Restricted/Unrestricted buttons (the old build
+  silently fell back to restricted rendering).
+- **Drag and drop**: file-list and URL drop targets on the editor insert
+  Markdown image/link syntax for dropped files/images and `[web page](url)` for
+  remote URLs, at the drop point.
+- **Header declutter**: secondary controls (Undo/Redo, the four mode toggles,
+  Stats, Save As) moved into the main menu so the header fits the documented
+  1000 px default width; the collapsed preview split now reclaims its width
+  (panes may shrink), fixing a large blank pane when preview is off.
+- **Dialog Escape**: custom auxiliary dialogs close on Escape via a key
+  controller.
+
 ## Verification
 
-- `blood check`: ok
-- `blood test --release`: 51/51 pass (pure tests for editing, formatting,
-  search, stats, highlighting, recovery, export, files, preview, modes)
-- `blood build griffel.main --release`: ok
-- Xvfb smoke with `G_DEBUG=fatal-criticals,fatal-warnings`: startup, CLI open,
-  formatting shortcuts, list continuation, heading, preview toggle, autosave
-  snapshot, unsaved-changes dialog + Escape cancel, F7 and F11 all run without
-  app warnings or crashes.
-- Preview visual render (screenshot shows rendered Hello/bold text) was verified
-  with `G_DEBUG=fatal-criticals`; WebKitGTK itself does not paint in this Xvfb
-  environment when `G_DEBUG=fatal-warnings` is set (upstream web process
-  warning), which is independent of the app.
+- `blood check`: ok.
+- `blood test --release`: **67/67 pass** (51 pre-existing + 16 new pure tests
+  for prefs parse/serialize/paths/tables, palettes/CSS, adaptive font/column
+  math, recents filter/dedupe/codec, and the embedded tutorial).
+- `blood build griffel.main --release`: ok (C23 shim builds clean with
+  `-Wall -Wextra`; added `pango-1.0` to the linked libraries).
+- Xvfb smoke (`/tmp/ai-agent/griffel-ui/smoke_final.sh`,
+  `G_DEBUG=fatal-criticals`): startup + CLI open, Ctrl+P preview toggle,
+  Ctrl+, Preferences open/Escape, F11 twice, geometry written to
+  `settings.conf`, recent entry written to `recently-used.xbel`, and clean
+  Ctrl+Q exit all pass.
+- Visual Xvfb checks (screenshots): compact header + centered adaptive column;
+  inline preview rendering; raw-HTML security warning; Sepia scheme applied to
+  chrome/editor/preview and persisted; populated Recents row with folder
+  subtitle/remove; Tutorial loaded (toast + 309 words); Preferences layout;
+  and the real Shortcuts and About windows (the latter two also driven through a
+  standalone C harness that enumerates their toplevels).
+- Known harness limit: the windowed (separate top-level) preview is created and
+  its warning stack is wired, but modeless transient windows are not reliably
+  raised/painted by this no-window-manager Xvfb setup, so its buttons were not
+  click-verified live; scroll-sync pixel movement and drag-and-drop insertion
+  are code/build-verified but not synthetic-input verified. WebKitGTK itself
+  does not paint under `G_DEBUG=fatal-warnings` in this environment (upstream
+  web-process warning), independent of the app.
 
 ## Remaining gaps (bounded, not claimed)
 
-- Spell checking: context-menu suggestions/language switcher and per-file
+- **Multi-window**: Ctrl+N still resets the single window; there is no
+  per-window document/state map, window routing, or `--new-window`. Geometry
+  persistence is for the one window. The current pull-event/global-handle UI
+  layer does not own multiple window contexts cleanly, so this was deliberately
+  not half-built.
+- **Auto-hide header/bottom bars** (`13-autohide.md`): the preference switch and
+  reveal-on-typing/hover behavior are not implemented (the key is persisted by
+  the settings module but no row is shown for a non-functional switch).
+- **File-change monitor/infobar** for externally modified files is not wired.
+- **Spell checking**: context-menu suggestions/language switcher and per-file
   language metadata (xattrs) are not implemented; only the default/first
   available language is used.
-- Windows/documents: Ctrl+N resets the current window rather than creating a
-  second window; no multi-window state, window geometry/fullscreen persistence,
-  recents popover, built-in tutorial, preferences dialog, keyboard shortcuts
-  window, About dialog, or file-change monitor.
-- Editing: drag-and-drop of files/images/URLs, adaptive font sizing/centered
-  66-character column margins, and asynchronous/background highlighting and
-  stats are not implemented.
-- Preview/export: bidirectional scroll sync, preview context-menu trimming,
-  animated transitions, and windowed raw-HTML warning buttons (windowed asks
-  fall back to restricted rendering) remain.
-- Appearance: color-scheme selector (light/sepia/dark/system) and sepia theme
-  are not wired; editor tags keep fixed light colors.
-- Recovery: Preferences recovery review list (Open/Discard) and per-window
-  multiple snapshots are not implemented.
+- **Statistics popover**: the Stats button still shows a toast; choosing the
+  default statistic from a popover is not implemented (the setting key is
+  documented but not surfaced).
+- **Recovery review list** inside Preferences (Open/Discard per snapshot) and
+  per-window multiple snapshots are not implemented.
+- **Preview polish**: the old-frame crossfade-on-reload image freeze and the
+  spinner page are not implemented (updates remain debounced HTML reloads);
+  scroll sync is fraction-based and not line-accurate.
+- **Drag and drop** handles the first/joined file list and URL text; rich text
+  drops keep the text view default, and drops were not exercised with a real
+  drag in Xvfb.

@@ -1,0 +1,240 @@
+ /// Color palettes, editor CSS and adaptive column geometry
+/// (`docs/03-behavior/09-appearance.md`, `02-ui-layout.md` §3).
+///
+/// The reference app generates a GtkSourceView style scheme plus widget CSS
+/// from one palette. The Blood beta uses in-place GtkTextTags for Markdown
+/// styling, so the palette feeds both the tag colors (pushed through the C
+/// shim) and the editor/preview stylesheets.
+namespace griffel
+
+@derive(Eq, Show)
+pub struct Palette {
+    pub bg: str = "#ffffff"
+    pub fg: str = "#1e2126"
+    pub accent: str = "#1c71d8"
+    pub dim: str = "#8a919c"
+    pub code_bg: str = "#f2f4f7"
+    pub code_fg: str = "#3a4048"
+    pub selection: str = "#cfe0f5"
+    pub dim_focus: str = "#b3b9c2"
+    pub code_string: str = "#1f7a4d"
+    pub code_number: str = "#c64600"
+    pub code_comment: str = "#8a919c"
+    pub code_keyword: str = "#613583"
+    pub search_bg: str = "#ffeeaa"
+    pub search_fg: str = "#000000"
+    pub chrome_bg: str = "#ffffff"
+    pub chrome_header: str = "#ffffff"
+}
+
+/// Palette for a scheme id (`system`/`light`/`sepia`/`dark`). `system_dark`
+/// is the platform's current dark preference, used only by `system`.
+pub fn palette_for(scheme: str, system_dark: bool) -> Palette {
+    if scheme == "sepia" {
+        Palette {
+            bg: "#f4ecd8", fg: "#43341f", accent: "#8f4e0f", dim: "#a2916f",
+            code_bg: "#ebe0c6", code_fg: "#5c4a2c", selection: "#e3d3a8",
+            dim_focus: "#cbbf9e", code_string: "#5c722d", code_number: "#a84a10",
+            code_comment: "#a2916f", code_keyword: "#7d4a8a",
+            search_bg: "#e9cf8f", search_fg: "#2b2113",
+            chrome_bg: "#efe4c9", chrome_header: "#e8dbba",
+        }
+    } else if scheme == "dark" || (scheme == "system" && system_dark) {
+        Palette {
+            bg: "#1e2126", fg: "#e6e6e6", accent: "#78aeed", dim: "#79808a",
+            code_bg: "#2b3037", code_fg: "#cfd3d9", selection: "#37546e",
+            dim_focus: "#5c636d", code_string: "#8ff0a4", code_number: "#ffbe6f",
+            code_comment: "#8a909b", code_keyword: "#dc8add",
+            search_bg: "#5f5420", search_fg: "#ffffff",
+            chrome_bg: "#24272e", chrome_header: "#24272e",
+        }
+    } else {
+        Palette {
+            bg: "#ffffff", fg: "#1e2126", accent: "#1c71d8", dim: "#8a919c",
+            code_bg: "#f2f4f7", code_fg: "#3a4048", selection: "#cfe0f5",
+            dim_focus: "#b3b9c2", code_string: "#1f7a4d", code_number: "#c64600",
+            code_comment: "#8a919c", code_keyword: "#613583",
+            search_bg: "#ffeeaa", search_fg: "#000000",
+            chrome_bg: "#ffffff", chrome_header: "#ffffff",
+        }
+    }
+}
+
+/// Widget CSS for the editor view: paper/ink/caret/selection pinned to the
+/// palette, and the monospace font size chosen by the adaptive layout.
+pub fn editor_css(p: Palette, font_px: u64) -> str {
+    ".editor-view, .editor-view text { background-color: ${p.bg}; color: ${p.fg}; caret-color: ${p.fg}; }\n.editor-view text selection, .editor-view selection { background-color: ${p.selection}; color: ${p.fg}; }\n.editor-view { font-family: 'Monospace'; font-size: ${font_px}px; }\n"
+}
+
+/// Sepia is a warm paper override on top of the (forced-light) Adwaita
+/// chrome. Empty for every other scheme.
+pub fn chrome_css(scheme: str) -> str {
+    if scheme == "sepia" {
+        "window, dialog { background-color: #efe4c9; }\nheaderbar { background-color: #e8dbba; color: #43341f; }\nheaderbar label, headerbar button { color: #43341f; }\n"
+    } else {
+        ""
+    }
+}
+
+/// Subtle card background for the formatting toolbar row, palette-driven so
+/// it matches every scheme.
+pub fn toolbar_css(p: Palette) -> str {
+    ".toolbar-row { background-color: ${p.code_bg}; border: 1px solid alpha(${p.dim}, 0.55); border-radius: 10px; padding: 3px 4px; }\n"
+}
+
+/// Full application stylesheet pushed through the single managed provider.
+pub fn app_css(scheme: str, system_dark: bool, font_px: u64) -> str {
+    let p = palette_for(scheme, system_dark)
+    let css = editor_css(p, font_px)
+    css.push(toolbar_css(p))
+    css.push(chrome_css(scheme))
+    css
+}
+
+// ---- Adaptive font sizing / centered column ------------------------------
+
+/// Discrete font steps, largest first (`02-ui-layout.md` §3).
+pub fn font_steps(bigger: bool) -> Vec<u64> {
+    if bigger {
+        [26u64, 24u64, 22u64, 20u64, 18u64, 16u64, 15u64, 14u64, 13u64, 12u64]
+    } else {
+        [20u64, 18u64, 16u64, 15u64, 14u64, 13u64, 12u64]
+    }
+}
+
+/// Pick the largest step whose `chars`-wide column plus padding fits
+/// `avail_width`. `char_widths[i]` is the measured average char width for
+/// `steps[i]` in pixels. The last (smallest) step is the fallback.
+pub fn select_font(steps: Vec<u64>, char_widths: Vec<f64>, chars: u64, avail_width: u64) -> u64 {
+    let padding = 48.0f64
+    let chosen = if steps.len() > 0u64 { steps[steps.len() - 1u64] } else { 14u64 }
+    let i = 0u64
+    while i < steps.len() && i < char_widths.len() {
+        let column = (chars.to_f64()) * char_widths[i]
+        if column + padding <= avail_width.to_f64() {
+            chosen = steps[i]
+            break
+        }
+        i += 1u64
+    }
+    chosen
+}
+
+/// Horizontal margin that centers a `column_px` column in `avail_width`.
+/// Never negative; a small 12 px floor keeps text off the edge on narrow
+/// panes.
+pub fn centered_margin(avail_width: u64, column_px: u64) -> i32 {
+    if column_px >= avail_width { return 12i32 }
+    let m = (avail_width - column_px) / 2u64
+    if m < 12u64 { 12i32 } else { m.to_i32() }
+}
+
+/// Column width in whole pixels for a measured monospace char width.
+pub fn column_pixels(chars: u64, char_width: f64) -> u64 {
+    (chars.to_f64() * char_width).ceil().to_u64()
+}
+
+// ---- Preview stylesheet per scheme ---------------------------------------
+
+/// Complete preview HTML document for a scheme.
+pub fn preview_page_scheme(fragment: str, scheme: str, system_dark: bool) -> str {
+    let p = palette_for(scheme, system_dark)
+    let mode = if scheme_is_dark(scheme, system_dark) { "dark" } else { "light" }
+    "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"color-scheme\" content=\"${mode}\">\n<style>\n${preview_css_palette(p)}\n</style>\n</head>\n<body>\n${fragment}\n</body>\n</html>\n"
+}
+
+/// CSS body for a resolved palette (used by `preview_page_scheme`).
+pub fn preview_css_palette(p: Palette) -> str {
+    "html,body{margin:0;padding:0}body{font-family:system-ui,-apple-system,sans-serif;line-height:1.6;max-width:44rem;margin:2rem auto;padding:0 1.5rem 4rem;color:${p.fg};background:${p.bg}}h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.4em 0 .5em}h1{font-size:2em}h2{font-size:1.5em}h3{font-size:1.25em}p{margin:.75em 0}pre{white-space:pre-wrap;word-break:break-word;background:${p.code_bg};padding:1rem;border-radius:6px;overflow:auto;font-family:monospace}code{font-family:monospace;background:${p.code_bg};padding:.1em .25em;border-radius:3px}pre code{padding:0;background:transparent}blockquote{margin:1em 0;padding:.25em 1em;border-left:3px solid ${p.dim};color:${p.dim}}a{color:${p.accent}}img{max-width:100%;height:auto}.math{font-family:monospace}hr{border:0;border-top:1px solid ${p.dim};margin:1.5em 0}ul,ol{padding-left:1.6em}li{margin:.25em 0}"
+}
+
+/// Push a palette onto the editor's Markdown text tags.
+pub fn apply_palette_tags(buf: u64, p: Palette) needs { Shim } {
+    let code_bg = std.bytes.of_str(p.code_bg)
+    let code_fg = std.bytes.of_str(p.code_fg)
+    let accent = std.bytes.of_str(p.accent)
+    let dim = std.bytes.of_str(p.dim)
+    let cs = std.bytes.of_str(p.code_string)
+    let cn = std.bytes.of_str(p.code_number)
+    let ck = std.bytes.of_str(p.code_keyword)
+    let sb = std.bytes.of_str(p.search_bg)
+    let sf = std.bytes.of_str(p.search_fg)
+    let df = std.bytes.of_str(p.dim_focus)
+    Shim.buffer_apply_palette(buf,
+        code_bg.view_of(), code_fg.view_of(), accent.view_of(), dim.view_of(),
+        cs.view_of(), cn.view_of(), ck.view_of(),
+        sb.view_of(), sf.view_of(), df.view_of())
+}
+
+// ---- Tests ----------------------------------------------------------------
+
+test "appearance_palettes" {
+    let light = palette_for("light", false)
+    assert light.bg == "#ffffff"
+    let sepia = palette_for("sepia", true)
+    assert sepia.bg == "#f4ecd8"
+    // Sepia ignores the platform dark preference.
+    assert sepia.fg == "#43341f"
+    let dark = palette_for("dark", false)
+    assert dark.bg == "#1e2126"
+    let sys_dark = palette_for("system", true)
+    assert sys_dark.bg == "#1e2126"
+    let sys_light = palette_for("system", false)
+    assert sys_light.bg == "#ffffff"
+    // Every palette carries the full token set.
+    assert light.accent.len() > 0u64
+    assert sepia.search_bg != dark.search_bg
+}
+
+test "appearance_css_contains_palette_and_font" {
+    let p = palette_for("sepia", false)
+    let css = editor_css(p, 18u64)
+    assert css.contains("#f4ecd8")
+    assert css.contains("font-size: 18px")
+    assert css.contains("editor-view")
+    let full = app_css("dark", false, 15u64)
+    assert full.contains("#1e2126")
+    assert full.contains("toolbar-row")
+    let sepia_chrome = chrome_css("sepia")
+    assert sepia_chrome.contains("#e8dbba")
+    assert chrome_css("light") == ""
+}
+
+test "adaptive_font_selection" {
+    let steps = font_steps(false)
+    assert steps.len() == 7u64
+    assert steps[0u64] == 20u64
+    let big = font_steps(true)
+    assert big.len() == 10u64
+    assert big[0u64] == 26u64
+    // Monospace ~0.6 px per font px. Wide pane picks the largest step.
+    let widths: Vec<f64> = []
+    for s in steps { widths.push(s.to_f64() * 0.6) }
+    let wide = select_font(steps.clone(), widths.clone(), 66u64, 1200u64)
+    assert wide == 20u64
+    // Narrow pane falls back to the smallest step.
+    let narrow = select_font(steps.clone(), widths.clone(), 66u64, 500u64)
+    assert narrow == 12u64
+    // Medium width picks an intermediate step.
+    let medium = select_font(steps.clone(), widths.clone(), 66u64, 760u64)
+    assert medium >= 13u64 && medium <= 16u64
+}
+
+test "centered_column_margins" {
+    assert centered_margin(1000u64, 600u64) == 200i32
+    // Column wider than the pane keeps a small floor margin.
+    assert centered_margin(400u64, 900u64) == 12i32
+    // Tiny leftover still respects the floor.
+    assert centered_margin(500u64, 490u64) == 12i32
+    assert column_pixels(66u64, 10.0) == 660u64
+}
+
+test "preview_scheme_page" {
+    let page = preview_page_scheme("<p>hi</p>", "sepia", false)
+    assert page.contains("<!doctype html>")
+    assert page.contains("#f4ecd8")
+    assert page.contains("content=\"light\"")
+    let dark_page = preview_page_scheme("<p>x</p>", "system", true)
+    assert dark_page.contains("content=\"dark\"")
+    assert dark_page.contains("#1e2126")
+}

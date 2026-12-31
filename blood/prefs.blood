@@ -1,0 +1,401 @@
+ /// Persistent user preferences (`docs/05-file-formats-and-persistence.md` §2).
+///
+/// The reference app stores these in GSettings with a compiled schema. The
+/// Blood beta keeps the same keys and semantics but uses a small line-based
+/// `key=value` file under the user's config directory
+/// (`$XDG_CONFIG_HOME/griffel/settings.conf`, falling back to
+/// `~/.config/griffel/settings.conf`), so no schema compilation or dconf
+/// dependency is required. Unknown keys and malformed lines are ignored;
+/// missing keys keep their documented defaults.
+namespace griffel
+
+@derive(Eq, Show)
+pub struct Prefs {
+    pub width: u64 = 1000u64
+    pub height: u64 = 720u64
+    pub maximized: bool = false
+    pub fullscreen: bool = false
+    pub scheme: str = "system"
+    pub spellcheck: bool = true
+    pub sync_scroll: bool = true
+    pub input_format: str = "markdown"
+    pub security: str = "ask"
+    pub preview_mode: str = "half-width"
+    pub preview_active: bool = false
+    pub bigger_text: bool = false
+    pub chars_per_line: u64 = 66u64
+}
+
+pub fn default_prefs() -> Prefs {
+    Prefs {
+        width: 1000u64,
+        height: 720u64,
+        maximized: false,
+        fullscreen: false,
+        scheme: "system",
+        spellcheck: true,
+        sync_scroll: true,
+        input_format: "markdown",
+        security: "ask",
+        preview_mode: "half-width",
+        preview_active: false,
+        bigger_text: false,
+        chars_per_line: 66u64,
+    }
+}
+
+/// Clamp restored geometry to something the window manager can show.
+pub fn clamp_dimensions(width: u64, height: u64) -> (u64, u64) {
+    let w = if width < 360u64 { 360u64 } else { width }
+    let h = if height < 240u64 { 240u64 } else { height }
+    (w, h)
+}
+
+pub fn config_base_from(xdg: Option<str>, home: Option<str>) -> str {
+    match xdg {
+        .Some(v) => {
+            if v.is_empty() { home_config_base(home) } else { v.clone() }
+        }
+        .None => home_config_base(home),
+    }
+}
+
+fn home_config_base(home: Option<str>) -> str {
+    match home {
+        .Some(h) => {
+            if h.is_empty() { "/tmp/griffel-config" }
+            else { std.path.join(h, ".config") }
+        }
+        .None => "/tmp/griffel-config",
+    }
+}
+
+pub fn prefs_path_in(base: str) -> str {
+    std.path.join(std.path.join(base, "griffel"), "settings.conf")
+}
+
+pub fn prefs_path_host() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME")
+    let home = std.sys.Env.var("HOME")
+    prefs_path_in(config_base_from(xdg, home))
+}
+
+fn parse_bool_value(v: str, fallback: bool) -> bool {
+    let t = v.trim()
+    if t == "true" || t == "1" || t == "yes" || t == "on" { true }
+    else if t == "false" || t == "0" || t == "no" || t == "off" { false }
+    else { fallback }
+}
+
+fn parse_u64_value(v: str, fallback: u64) -> u64 {
+    try { std.num.parse_u64(v.trim().clone())? } catch {
+        std.Malformed { .. } => fallback
+        std.Overflow { .. } => fallback
+    }
+}
+
+fn apply_pref_key(mut p: Prefs, key: str, value: str) {
+    if key == "window-width" {
+        p.width = parse_u64_value(value, p.width)
+    } else if key == "window-height" {
+        p.height = parse_u64_value(value, p.height)
+    } else if key == "window-maximized" {
+        p.maximized = parse_bool_value(value, p.maximized)
+    } else if key == "window-fullscreen" {
+        p.fullscreen = parse_bool_value(value, p.fullscreen)
+    } else if key == "color-scheme" {
+        let s = value.trim()
+        if is_scheme_id(s) { p.scheme = s.clone() }
+    } else if key == "spellcheck" {
+        p.spellcheck = parse_bool_value(value, p.spellcheck)
+    } else if key == "sync-scroll" {
+        p.sync_scroll = parse_bool_value(value, p.sync_scroll)
+    } else if key == "input-format" {
+        let f = value.trim()
+        if format_index(f) < FORMAT_COUNT { p.input_format = f.clone() }
+    } else if key == "preview-security" {
+        let s = value.trim()
+        if s == "ask" || s == "always-restricted" || s == "always-unrestricted" {
+            p.security = s.clone()
+        }
+    } else if key == "preview-mode" {
+        let m = value.trim()
+        if m == "full-width" || m == "half-width" || m == "half-height" || m == "windowed" {
+            p.preview_mode = m.clone()
+        }
+    } else if key == "preview-active" {
+        p.preview_active = parse_bool_value(value, p.preview_active)
+    } else if key == "bigger-text" {
+        p.bigger_text = parse_bool_value(value, p.bigger_text)
+    } else if key == "characters-per-line" {
+        let n = parse_u64_value(value, p.chars_per_line)
+        p.chars_per_line = if n < 40u64 { 40u64 } else if n > 120u64 { 120u64 } else { n }
+    }
+}
+
+/// Parse the settings file format. Starts from defaults so partial files
+/// upgrade cleanly when new keys are added.
+pub fn parse_prefs(text: str) -> Prefs {
+    let p = default_prefs()
+    for raw_line in text.split("\n") {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let eq = line.find("=") ?? continue
+        let key = line[0u64..eq].trim().clone()
+        let value = line[eq + 1u64..line.len()].trim().clone()
+        if key.is_empty() { continue }
+        apply_pref_key(mut p, key, value)
+    }
+    let (w, h) = clamp_dimensions(p.width, p.height)
+    p.width = w
+    p.height = h
+    p
+}
+
+pub fn serialize_prefs(p: Prefs) -> str {
+    let out = ""
+    out.push("# Griffel Blood preferences (key=value)\n")
+    out.push("window-width=${p.width}\n")
+    out.push("window-height=${p.height}\n")
+    out.push("window-maximized=${p.maximized}\n")
+    out.push("window-fullscreen=${p.fullscreen}\n")
+    out.push("color-scheme=${p.scheme}\n")
+    out.push("spellcheck=${p.spellcheck}\n")
+    out.push("sync-scroll=${p.sync_scroll}\n")
+    out.push("input-format=${p.input_format}\n")
+    out.push("preview-security=${p.security}\n")
+    out.push("preview-mode=${p.preview_mode}\n")
+    out.push("preview-active=${p.preview_active}\n")
+    out.push("bigger-text=${p.bigger_text}\n")
+    out.push("characters-per-line=${p.chars_per_line}\n")
+    out
+}
+
+pub fn load_prefs_host() -> Prefs needs { std.sys.Fs, std.sys.Env } {
+    let path = prefs_path_host()
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { return default_prefs() }
+        std.Malformed { .. } => { return default_prefs() }
+    }
+    parse_prefs(text)
+}
+
+pub fn save_prefs_host(p: Prefs) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let path = prefs_path_host()
+    let dir = std.path.parent(path.clone()) ?? ""
+    if dir.is_empty() { return false }
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let body = serialize_prefs(p)
+    let bytes = std.bytes.of_str(body)
+    try {
+        std.sys.Fs.write_atomic(path, bytes.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+// ---- Color schemes --------------------------------------------------------
+
+pub const SCHEME_SYSTEM: u64 = 0u64
+pub const SCHEME_LIGHT: u64 = 1u64
+pub const SCHEME_SEPIA: u64 = 2u64
+pub const SCHEME_DARK: u64 = 3u64
+pub const SCHEME_COUNT: u64 = 4u64
+
+pub fn is_scheme_id(s: str) -> bool {
+    s == "system" || s == "light" || s == "sepia" || s == "dark"
+}
+
+pub fn scheme_id_at(index: u64) -> str {
+    if index == 1u64 { "light" }
+    else if index == 2u64 { "sepia" }
+    else if index == 3u64 { "dark" }
+    else { "system" }
+}
+
+pub fn scheme_index(s: str) -> u64 {
+    if s == "light" { 1u64 }
+    else if s == "sepia" { 2u64 }
+    else if s == "dark" { 3u64 }
+    else { 0u64 }
+}
+
+pub fn scheme_label_at(index: u64) -> str {
+    if index == 1u64 { "Light" }
+    else if index == 2u64 { "Sepia" }
+    else if index == 3u64 { "Dark" }
+    else { "System" }
+}
+
+/// Resolve whether the preview/editor should use dark colors. Sepia and
+/// light are always light; dark is always dark; system follows the desktop.
+pub fn scheme_is_dark(scheme: str, system_dark: bool) -> bool {
+    if scheme == "dark" { true }
+    else if scheme == "system" { system_dark }
+    else { false }
+}
+
+// ---- Input flavors --------------------------------------------------------
+
+pub const FORMAT_COUNT: u64 = 5u64
+
+pub fn format_id_at(index: u64) -> str {
+    if index == 1u64 { "commonmark" }
+    else if index == 2u64 { "gfm" }
+    else if index == 3u64 { "markdown_mmd" }
+    else if index == 4u64 { "markdown_strict" }
+    else { "markdown" }
+}
+
+pub fn format_label_at(index: u64) -> str {
+    if index == 1u64 { "CommonMark" }
+    else if index == 2u64 { "GitHub-Flavored Markdown" }
+    else if index == 3u64 { "MultiMarkdown" }
+    else if index == 4u64 { "Original Markdown (strict)" }
+    else { "Pandoc's Markdown" }
+}
+
+pub fn format_docs_at(index: u64) -> str {
+    if index == 1u64 { "https://commonmark.org/" }
+    else if index == 2u64 { "https://github.github.com/gfm/" }
+    else if index == 3u64 { "https://fletcher.github.io/MultiMarkdown-6/" }
+    else if index == 4u64 { "https://daringfireball.net/projects/markdown/syntax" }
+    else { "https://pandoc.org/MANUAL.html#pandocs-markdown" }
+}
+
+pub fn format_index(id: str) -> u64 {
+    let i = 0u64
+    while i < FORMAT_COUNT {
+        if format_id_at(i) == id { return i }
+        i += 1u64
+    }
+    0u64
+}
+
+// ---- Security policy options ----------------------------------------------
+
+pub const SECURITY_COUNT: u64 = 3u64
+
+pub fn security_id_at(index: u64) -> str {
+    if index == 1u64 { "always-restricted" }
+    else if index == 2u64 { "always-unrestricted" }
+    else { "ask" }
+}
+
+pub fn security_label_at(index: u64) -> str {
+    if index == 1u64 { "Always use restricted" }
+    else if index == 2u64 { "Always use unrestricted" }
+    else { "Always ask" }
+}
+
+pub fn security_index(id: str) -> u64 {
+    if id == "always-restricted" { 1u64 }
+    else if id == "always-unrestricted" { 2u64 }
+    else { 0u64 }
+}
+
+// ---- Tests ----------------------------------------------------------------
+
+test "prefs_defaults_and_clamp" {
+    let d = default_prefs()
+    assert d.width == 1000u64
+    assert d.chars_per_line == 66u64
+    assert d.scheme == "system"
+    assert d.spellcheck
+    assert d.sync_scroll
+    let (w, h) = clamp_dimensions(100u64, 50u64)
+    assert w == 360u64
+    assert h == 240u64
+    let (w2, h2) = clamp_dimensions(1400u64, 900u64)
+    assert w2 == 1400u64
+    assert h2 == 900u64
+}
+
+test "prefs_parse_roundtrip" {
+    let p = default_prefs()
+    p.width = 1280u64
+    p.height = 800u64
+    p.maximized = true
+    p.scheme = "sepia"
+    p.spellcheck = false
+    p.sync_scroll = false
+    p.input_format = "gfm"
+    p.security = "always-restricted"
+    p.preview_mode = "windowed"
+    p.preview_active = true
+    p.bigger_text = true
+    p.chars_per_line = 72u64
+    let text = serialize_prefs(p)
+    let back = parse_prefs(text)
+    assert back == p
+}
+
+test "prefs_parse_partial_and_bad_values" {
+    let text = "# comment\ncolor-scheme=dark\nwindow-width=42\nspellcheck=maybe\ncharacters-per-line=999\nunknown-key=x\n"
+    let p = parse_prefs(text)
+    assert p.scheme == "dark"
+    // Below the minimum window width it clamps to 360.
+    assert p.width == 360u64
+    // Unparseable bool keeps the default (true).
+    assert p.spellcheck
+    // Character column is clamped to the supported 40..120 range.
+    assert p.chars_per_line == 120u64
+    // Missing keys keep defaults.
+    assert p.height == 720u64
+    assert p.security == "ask"
+}
+
+test "prefs_config_paths" {
+    assert config_base_from(.Some("/xdg"), .Some("/home/u")) == "/xdg"
+    assert config_base_from(.None, .Some("/home/u")) == "/home/u/.config"
+    assert config_base_from(.Some(""), .Some("/home/u")) == "/home/u/.config"
+    assert prefs_path_in("/cfg") == "/cfg/griffel/settings.conf"
+}
+
+test "prefs_scheme_and_format_tables" {
+    assert scheme_index("sepia") == 2u64
+    assert scheme_index("bogus") == 0u64
+    assert scheme_id_at(3u64) == "dark"
+    assert scheme_label_at(2u64) == "Sepia"
+    assert !scheme_is_dark("light", true)
+    assert !scheme_is_dark("sepia", true)
+    assert scheme_is_dark("dark", false)
+    assert scheme_is_dark("system", true)
+    assert !scheme_is_dark("system", false)
+    assert format_index("gfm") == 2u64
+    assert format_id_at(format_index("markdown_mmd")) == "markdown_mmd"
+    assert format_label_at(0u64).contains("Pandoc")
+    assert format_docs_at(2u64).contains("github.github.com")
+    assert security_index("always-unrestricted") == 2u64
+    assert security_id_at(1u64) == "always-restricted"
+    assert security_label_at(0u64) == "Always ask"
+}
+
+test "prefs_host_roundtrip" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("griffel-prefs-")?
+        defer td.close_quiet()
+        // Point the config base at the temp dir through the pure path helper
+        // by writing to the computed location directly.
+        let path = prefs_path_in(td.path())
+        let _ = std.sys.Fs.make_dir_all(std.path.join(td.path(), "griffel"))?
+        let p = default_prefs()
+        p.scheme = "dark"
+        p.width = 1111u64
+        let body = serialize_prefs(p)
+        assert write_file_text(path, body)
+        let raw = match read_file_text(path) {
+            .Ok(t) => t
+            .Err(_) => ""
+        }
+        let loaded = parse_prefs(raw)
+        assert loaded.scheme == "dark"
+        assert loaded.width == 1111u64
+    }
+}

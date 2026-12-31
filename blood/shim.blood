@@ -76,6 +76,7 @@ pub extern service Shim {
     fn scrolled_window_new() -> u64 = "gr_scrolled_window_new"
     fn scrolled_window_set_child(sw: u64, child: u64) = "gr_scrolled_window_set_child"
     fn scrolled_window_set_policy(sw: u64, h: i32, v: i32) = "gr_scrolled_window_set_policy"
+    fn scrolled_set_natural_height(sw: u64, max_height: i32) = "gr_scrolled_set_natural_height"
     fn entry_new() -> u64 = "gr_entry_new"
     fn entry_set_text(e: u64, text: [u8]) = "gr_entry_set_text"
     fn entry_get_text(e: u64, mut out: [u8]) -> u64 = "gr_entry_get_text"
@@ -159,6 +160,33 @@ pub extern service Shim {
     fn spellcheck_attach(buf: u64, enabled: i32) -> u64 = "gr_spellcheck_attach"
     fn spellcheck_set_enabled(buf: u64, enabled: i32) = "gr_spellcheck_set_enabled"
     fn spellcheck_language(buf: u64, mut out: [u8]) -> u64 = "gr_spellcheck_language"
+
+    // UI parity additions.
+    fn css_set_app(css: [u8]) = "gr_css_set_app"
+    fn buffer_apply_palette(buf: u64,
+                            code_bg: [u8], code_fg: [u8], accent: [u8], dim: [u8],
+                            code_str: [u8], code_num: [u8], code_kw: [u8],
+                            search_bg: [u8], search_fg: [u8], dim_focus: [u8]) = "gr_buffer_apply_palette"
+    fn view_char_width(view: u64, font_px: i32) -> f64 = "gr_view_char_width"
+    fn view_set_hmargins(view: u64, left: i32, right: i32) = "gr_view_set_hmargins"
+    fn view_set_vmargins(view: u64, top: i32, bottom: i32) = "gr_view_set_vmargins"
+    fn scrolled_get_vfraction(sw: u64) -> f64 = "gr_scrolled_get_vfraction"
+    fn scrolled_set_vfraction(sw: u64, fraction: f64) = "gr_scrolled_set_vfraction"
+    fn preview_scroll_setup(web: u64, slot: u32) = "gr_preview_scroll_setup"
+    fn web_scroll_to_fraction(web: u64, fraction: f64) = "gr_web_scroll_to_fraction"
+    fn web_store_scroll_fraction(web: u64, fraction: f64) = "gr_web_store_scroll_fraction"
+    fn web_install_context_menu_filter(web: u64) = "gr_web_install_context_menu_filter"
+    fn stack_set_transition(stack: u64, transition: i32, duration_ms: u32) = "gr_stack_set_transition"
+    fn revealer_set_transition(rev: u64, transition: i32, duration_ms: u32) = "gr_revealer_set_transition"
+    fn view_install_dnd(view: u64, slot: u32) = "gr_view_install_dnd"
+    fn recent_add(path: [u8]) = "gr_recent_add"
+    fn recent_remove(path: [u8]) = "gr_recent_remove"
+    fn recent_list(mut out: [u8]) -> u64 = "gr_recent_list"
+    fn box_clear(box: u64) = "gr_box_clear"
+    fn popover_connect_show(pop: u64, slot: u32) = "gr_popover_connect_show"
+    fn about_show(parent: u64, name: [u8], version: [u8], comments: [u8], website: [u8],
+                  issue: [u8], developer: [u8], copyright: [u8]) = "gr_about_show"
+    fn shortcuts_show(parent: u64) = "gr_shortcuts_show"
 }
 
 pub fn app_new_s(id: str) -> u64 needs { Shim } {
@@ -273,7 +301,48 @@ pub fn clipboard_set_s(text: str) needs { Shim } {
     let _ = Shim.clipboard_set(b.view_of())
 }
 
+pub fn button_set_tooltip_s(w: u64, text: str) needs { Shim } {
+    let b = std.bytes.of_str(text)
+    Shim.button_set_tooltip(w, b.view_of())
+}
+
 pub fn widget_add_css_class_s(w: u64, cls: str) needs { Shim } {
     let b = std.bytes.of_str(cls)
     Shim.widget_add_css_class(w, b.view_of())
+}
+
+pub fn css_set_app_s(css: str) needs { Shim } {
+    let b = std.bytes.of_str(css)
+    Shim.css_set_app(b.view_of())
+}
+
+pub fn recent_add_s(path: str) needs { Shim } {
+    let b = std.bytes.of_str(path)
+    Shim.recent_add(b.view_of())
+}
+
+pub fn recent_remove_s(path: str) needs { Shim } {
+    let b = std.bytes.of_str(path)
+    Shim.recent_remove(b.view_of())
+}
+
+pub fn about_show_s(parent: u64, name: str, version: str, comments: str,
+                    website: str, issue: str, developer: str, copyright: str) needs { Shim } {
+    let n = std.bytes.of_str(name)
+    let v = std.bytes.of_str(version)
+    let c = std.bytes.of_str(comments)
+    let w = std.bytes.of_str(website)
+    let i = std.bytes.of_str(issue)
+    let d = std.bytes.of_str(developer)
+    let cr = std.bytes.of_str(copyright)
+    Shim.about_show(parent, n.view_of(), v.view_of(), c.view_of(), w.view_of(),
+                    i.view_of(), d.view_of(), cr.view_of())
+}
+
+/// Read the platform recent list as newline-separated paths.
+pub fn recent_list_s() -> str needs { Shim } {
+    let out = Vec.filled<u8>(200000u64, 0u8)
+    let n = Shim.recent_list(mut out)
+    let len = if n > out.len() { out.len() } else { n }
+    std.text.from_utf8_slice(out[0u64..len]) ?? ""
 }

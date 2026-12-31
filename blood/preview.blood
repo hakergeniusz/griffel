@@ -780,12 +780,13 @@ pub fn pandoc_fragment(text: str, restricted: bool) -> Option<str> needs { std.s
     }
 }
 
-/// Render a complete preview HTML document. Uses Pandoc when available and
-/// falls back to the safe built-in renderer otherwise.
-priv fn render_preview_html(text: str, restricted: bool, dark: bool) -> str needs { std.sys.Process } {
+/// Render a complete preview HTML document for a color scheme. Uses Pandoc
+/// when available and falls back to the safe built-in renderer otherwise.
+pub fn render_preview_for_scheme(text: str, restricted: bool, scheme: str,
+                                 system_dark: bool) -> str needs { std.sys.Process } {
     match pandoc_fragment(text, restricted) {
-        .Some(fragment) => preview_page(fragment, dark),
-        .None => preview_page(markdown_to_html(text), dark),
+        .Some(fragment) => preview_page_scheme(fragment, scheme, system_dark),
+        .None => preview_page_scheme(markdown_to_html(text), scheme, system_dark),
     }
 }
 
