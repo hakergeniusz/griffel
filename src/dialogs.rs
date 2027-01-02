@@ -325,7 +325,7 @@ pub fn show_about(parent: &adw::ApplicationWindow) {
     dialog.set_version(env!("CARGO_PKG_VERSION"));
     dialog.set_comments(&i18n("A distraction-free Markdown editor"));
     dialog.set_developer_name("hakergeniusz");
-    dialog.set_copyright("© 2027 hakergeniusz");
+    dialog.set_copyright("© 2026-latest hakergeniusz");
     dialog.set_license_type(gtk::License::MitX11);
     dialog.set_website("https://github.com/hakergeniusz/griffel");
     dialog.set_issue_url("https://github.com/hakergeniusz/griffel/issues");
